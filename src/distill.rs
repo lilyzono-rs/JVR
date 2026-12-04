@@ -14,7 +14,8 @@ use crate::data::{
 use crate::prompt::{
     HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for, teacher_system_for_distill,
 };
-use crate::validate::validate_translation_with_checks;
+use crate::pronouns::summarize_pronoun_lock;
+use crate::validate::validate_translation_full;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RawPage {
@@ -122,7 +123,7 @@ pub fn distill_scene<F>(
 where
     F: FnMut(&[Message]) -> Result<String>,
 {
-    distill_scene_with_options(raw_scene, style, sleep_duration, None, true, &mut caller)
+    distill_scene_with_options(raw_scene, style, sleep_duration, None, true, true, &mut caller)
 }
 
 pub fn distill_scene_with_options<F>(
@@ -131,6 +132,7 @@ pub fn distill_scene_with_options<F>(
     sleep_duration: Duration,
     lexicon: Option<&SfxLexicon>,
     strict_vi: bool,
+    lock_pronouns: bool,
     mut caller: F,
 ) -> Result<DistilledScene>
 where
@@ -150,6 +152,7 @@ where
     let sfx_hints = match_sfx_hints(&all_ja, lexicon);
 
     let mut history: Vec<Page> = Vec::new();
+    let mut prev_vi_pages: Vec<Vec<String>> = Vec::new();
     let mut prev_source: Option<Vec<(String, String)>> = None;
     let mut prev_translation: Option<Vec<(String, String)>> = None;
     let mut out_pages = Vec::with_capacity(raw_scene.pages.len());
@@ -189,6 +192,13 @@ where
                 HISTORY_CHARS_LILYZONO,
             );
             messages[0].content = teacher_system_for_distill(&messages[0].content, &sfx_hints);
+            if lock_pronouns && !prev_vi_pages.is_empty() {
+                let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
+                if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+                    messages[0].content.push_str("\n\n");
+                    messages[0].content.push_str(&lock_hint);
+                }
+            }
             if attempt == 1 && !last_errors.is_empty() {
                 messages[0].content.push_str(&format!(
                     "\n\n[Retry Correction]\nPrevious output failed validation checks: {}. Fix every listed issue and output valid JSON only.",
@@ -196,11 +206,12 @@ where
                 ));
             }
             let reply = caller(&messages)?;
-            let check = validate_translation_with_checks(
+            let check = validate_translation_full(
                 &reply,
                 &eval_source,
                 prev_source.as_deref(),
                 prev_translation.as_deref(),
+                Some(&prev_vi_pages),
                 &glossary_pairs,
                 None,
                 true,
@@ -219,6 +230,7 @@ where
 
         let vi_in_order: Vec<String> = parsed.iter().map(|(_, v)| v.clone()).collect();
         let vi_k: Vec<(String, String)> = k_keys.into_iter().zip(vi_in_order.iter().cloned()).collect();
+        prev_vi_pages.push(vi_in_order.clone());
         history.push(Page::new(source_k, vi_k));
         prev_source = Some(eval_source);
         prev_translation = Some(parsed);

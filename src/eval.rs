@@ -1,15 +1,16 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::data::{Page, Scene, koharu_keys, lilyzono_keys, map_entries_to_map, remap_keys};
+use crate::http::HttpClient;
 use crate::prompt::{HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for};
-use crate::validate::validate_translation_with_checks;
+use crate::pronouns::summarize_pronoun_lock;
+use crate::validate::validate_translation_full;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PageEvalResult {
@@ -22,6 +23,7 @@ pub struct PageEvalResult {
     pub romaji_sfx_free: bool,
     pub translationese_free: bool,
     pub concise: bool,
+    pub pronoun_consistent: bool,
     pub cue_hits: usize,
     pub cue_total: usize,
     pub errors: Vec<String>,
@@ -45,6 +47,7 @@ pub struct EvalReport {
     pub romaji_sfx_free_pages: usize,
     pub translationese_free_pages: usize,
     pub concise_pages: usize,
+    pub pronoun_consistent_pages: usize,
     pub glossary_hits: usize,
     pub glossary_total: usize,
     pub cue_hits: usize,
@@ -63,6 +66,7 @@ fn pairs_to_json_value(pairs: &[(String, String)]) -> serde_json::Value {
 fn evaluate_single_scene<F>(
     scene: &Scene,
     style: PromptStyle,
+    lock_pronouns: bool,
     mut generate: F,
 ) -> Result<(Vec<PageEvalResult>, SceneStats)>
 where
@@ -71,6 +75,7 @@ where
     let mut results = Vec::with_capacity(scene.pages.len());
     let mut stats = SceneStats::default();
     let mut history: Vec<Page> = Vec::new();
+    let mut prev_vi_pages: Vec<Vec<String>> = Vec::new();
     let mut prev_source: Option<Vec<(String, String)>> = None;
     let mut prev_translation: Option<Vec<(String, String)>> = None;
 
@@ -85,7 +90,7 @@ where
         };
         stats.balloons += reference.len();
 
-        let messages = prompt_for(
+        let mut messages = prompt_for(
             &page.ja,
             &history,
             style,
@@ -96,12 +101,21 @@ where
             None,
             HISTORY_CHARS_LILYZONO,
         );
+        if lock_pronouns && !prev_vi_pages.is_empty() {
+            let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
+            if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+                messages[0].content.push_str("\n\n");
+                messages[0].content.push_str(&lock_hint);
+            }
+        }
+
         let raw = generate(&messages)?;
-        let check = validate_translation_with_checks(
+        let check = validate_translation_full(
             &raw,
             &source,
             prev_source.as_deref(),
             prev_translation.as_deref(),
+            Some(&prev_vi_pages),
             &scene.glossary,
             Some(&page.checks),
             true,
@@ -129,6 +143,9 @@ where
         if check.conciseness_ok {
             stats.concise_pages += 1;
         }
+        if check.pronoun_consistent {
+            stats.pronoun_consistent_pages += 1;
+        }
         if check.ok {
             stats.strict_pass_pages += 1;
         }
@@ -148,6 +165,7 @@ where
 
             let k_keys = koharu_keys(page.ja.len());
             let pred_k = remap_keys(pred, &k_keys)?;
+            prev_vi_pages.push(pred.iter().map(|(_, v)| v.clone()).collect());
             history.push(Page::new(page.ja.clone(), pred_k));
             prev_source = Some(source.clone());
             prev_translation = Some(pred.clone());
@@ -166,6 +184,7 @@ where
             romaji_sfx_free: check.romaji_sfx_free,
             translationese_free: check.translationese_free,
             concise: check.conciseness_ok,
+            pronoun_consistent: check.pronoun_consistent,
             cue_hits: check.cue_hits,
             cue_total: check.cue_total,
             errors: check.errors,
@@ -191,6 +210,7 @@ struct SceneStats {
     romaji_sfx_free_pages: usize,
     translationese_free_pages: usize,
     concise_pages: usize,
+    pronoun_consistent_pages: usize,
     glossary_hits: usize,
     glossary_total: usize,
     cue_hits: usize,
@@ -211,6 +231,7 @@ impl SceneStats {
         self.romaji_sfx_free_pages += other.romaji_sfx_free_pages;
         self.translationese_free_pages += other.translationese_free_pages;
         self.concise_pages += other.concise_pages;
+        self.pronoun_consistent_pages += other.pronoun_consistent_pages;
         self.glossary_hits += other.glossary_hits;
         self.glossary_total += other.glossary_total;
         self.cue_hits += other.cue_hits;
@@ -222,13 +243,25 @@ pub fn evaluate_scenes<F>(scenes: &[Scene], style: PromptStyle, mut generate: F)
 where
     F: FnMut(&[Message]) -> Result<String>,
 {
+    evaluate_scenes_with_options(scenes, style, false, |msgs| generate(msgs))
+}
+
+pub fn evaluate_scenes_with_options<F>(
+    scenes: &[Scene],
+    style: PromptStyle,
+    lock_pronouns: bool,
+    mut generate: F,
+) -> Result<EvalReport>
+where
+    F: FnMut(&[Message]) -> Result<String>,
+{
     let mut results = Vec::new();
     let mut total = SceneStats::default();
 
     for scene in scenes {
-        let (page_results, stats) = evaluate_single_scene(scene, style, &mut generate)?;
+        let (page_results, stats) = evaluate_single_scene(scene, style, lock_pronouns, &mut generate)?;
         for r in &page_results {
-            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free {
+            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free && r.pronoun_consistent {
                 "valid"
             } else if r.prediction.is_some() {
                 "json-ok/issues"
@@ -256,6 +289,7 @@ where
         romaji_sfx_free_pages: total.romaji_sfx_free_pages,
         translationese_free_pages: total.translationese_free_pages,
         concise_pages: total.concise_pages,
+        pronoun_consistent_pages: total.pronoun_consistent_pages,
         glossary_hits: total.glossary_hits,
         glossary_total: total.glossary_total,
         cue_hits: total.cue_hits,
@@ -273,8 +307,25 @@ pub fn evaluate_scenes_concurrent<F>(
 where
     F: Fn(&[Message]) -> Result<String> + Sync,
 {
+    evaluate_scenes_concurrent_with_client(scenes, style, concurrency, false, |_| {
+        |msgs: &[Message]| generate(msgs)
+    })
+}
+
+pub fn evaluate_scenes_concurrent_with_client<MakeGen, Gen>(
+    scenes: &[Scene],
+    style: PromptStyle,
+    concurrency: usize,
+    lock_pronouns: bool,
+    make_worker_gen: MakeGen,
+) -> Result<EvalReport>
+where
+    MakeGen: Fn(usize) -> Gen + Sync,
+    Gen: FnMut(&[Message]) -> Result<String>,
+{
     if concurrency <= 1 || scenes.len() <= 1 {
-        return evaluate_scenes(scenes, style, |msgs| generate(msgs));
+        let mut gen_fn = make_worker_gen(0);
+        return evaluate_scenes_with_options(scenes, style, lock_pronouns, &mut gen_fn);
     }
 
     let workers = concurrency.min(scenes.len());
@@ -284,15 +335,21 @@ where
     let slots_mutex = std::sync::Mutex::new(&mut slots);
 
     std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= scenes.len() {
-                    break;
+        for worker_id in 0..workers {
+            let make_ref = &make_worker_gen;
+            let next_ref = &next_idx;
+            let slots_ref = &slots_mutex;
+            scope.spawn(move || {
+                let mut worker_gen = make_ref(worker_id);
+                loop {
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= scenes.len() {
+                        break;
+                    }
+                    let res = evaluate_single_scene(&scenes[idx], style, lock_pronouns, &mut worker_gen);
+                    let mut guard = slots_ref.lock().unwrap();
+                    guard[idx] = Some(res);
                 }
-                let res = evaluate_single_scene(&scenes[idx], style, |msgs| generate(msgs));
-                let mut guard = slots_mutex.lock().unwrap();
-                guard[idx] = Some(res);
             });
         }
     });
@@ -302,7 +359,7 @@ where
     for slot in slots {
         let (page_results, stats) = slot.expect("every scene slot populated")?;
         for r in &page_results {
-            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free {
+            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free && r.pronoun_consistent {
                 "valid"
             } else if r.prediction.is_some() {
                 "json-ok/issues"
@@ -330,12 +387,42 @@ where
         romaji_sfx_free_pages: total.romaji_sfx_free_pages,
         translationese_free_pages: total.translationese_free_pages,
         concise_pages: total.concise_pages,
+        pronoun_consistent_pages: total.pronoun_consistent_pages,
         glossary_hits: total.glossary_hits,
         glossary_total: total.glossary_total,
         cue_hits: total.cue_hits,
         cue_total: total.cue_total,
         results,
     })
+}
+
+pub fn call_openai_chat_with_client(
+    client: &mut HttpClient,
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    messages: &[Message],
+    temperature: f64,
+    max_tokens: u32,
+) -> Result<String> {
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let body = serde_json::to_vec(&serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }))?;
+    let (status_code, resp_body) = client.post_json(&url, api_key, &body)?;
+    ensure!(
+        (200..300).contains(&status_code),
+        "Endpoint {url} returned HTTP {status_code}: {resp_body}"
+    );
+    let payload: serde_json::Value = serde_json::from_str(&resp_body)
+        .with_context(|| format!("Invalid JSON response from {url}"))?;
+    let content = payload["choices"][0]["message"]["content"]
+        .as_str()
+        .context("Response missing choices[0].message.content")?;
+    Ok(content.to_owned())
 }
 
 pub fn call_openai_chat(
@@ -347,66 +434,8 @@ pub fn call_openai_chat(
     max_tokens: u32,
     timeout_secs: u64,
 ) -> Result<String> {
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = serde_json::to_vec(&serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }))?;
-
-    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let mut cmd = Command::new(curl_bin);
-    cmd.args([
-        "-sS",
-        "--max-time",
-        &timeout_secs.to_string(),
-        "-X",
-        "POST",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {key}"));
-    }
-    cmd.args(["--data-binary", "@-", "-w", "\n%{http_code}", &url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("Failed to spawn {curl_bin} for {url}"))?;
-    {
-        let mut stdin = child.stdin.take().context("Missing stdin pipe")?;
-        stdin.write_all(&body)?;
-    }
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "{curl_bin} failed for {url}: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-
-    let stdout_text = String::from_utf8(output.stdout).context("Non-UTF8 response from endpoint")?;
-    let (resp_body, status_str) = stdout_text
-        .rsplit_once('\n')
-        .context("Missing HTTP status line from curl")?;
-    let status_code: u16 = status_str
-        .trim()
-        .parse()
-        .with_context(|| format!("Invalid HTTP status code: {status_str}"))?;
-    ensure!(
-        (200..300).contains(&status_code),
-        "Endpoint {url} returned HTTP {status_code}: {resp_body}"
-    );
-
-    let payload: serde_json::Value = serde_json::from_str(resp_body)
-        .with_context(|| format!("Invalid JSON response from {url}"))?;
-    let content = payload["choices"][0]["message"]["content"]
-        .as_str()
-        .context("Response missing choices[0].message.content")?;
-    Ok(content.to_owned())
+    let mut client = HttpClient::new(timeout_secs);
+    call_openai_chat_with_client(&mut client, base_url, api_key, model, messages, temperature, max_tokens)
 }
 
 pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
@@ -415,8 +444,8 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
         String::new(),
         format!("- Model: `{model}`"),
         String::new(),
-        "| Style | Valid JSON | Strict Pass | Balloons | Kana-Free | CJK-Free | Echo-Free | Romaji-Free | No-MT-Calque | Glossary | VI-Cues |".to_owned(),
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
+        "| Style | Valid JSON | Strict Pass | Balloons | Kana-Free | CJK-Free | Echo-Free | Romaji-Free | No-MT-Calque | Pronoun-OK | Glossary | VI-Cues |".to_owned(),
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
     ];
     for item in reports {
         let glossary = if item.glossary_total > 0 {
@@ -430,7 +459,7 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
             "n/a".to_owned()
         };
         lines.push(format!(
-            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} | {} |",
+            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} | {} |",
             item.style,
             item.valid_pages,
             item.pages,
@@ -447,6 +476,8 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
             item.romaji_sfx_free_pages,
             item.pages,
             item.translationese_free_pages,
+            item.pages,
+            item.pronoun_consistent_pages,
             item.pages,
             glossary,
             cues,

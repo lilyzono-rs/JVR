@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,11 +15,15 @@ use manga_ja_vi::data::{
 };
 use manga_ja_vi::distill::{distill_scene_with_options, read_done_ids, read_raw_scenes};
 use manga_ja_vi::eval::{
-    call_openai_chat, evaluate_scenes_concurrent, format_markdown_summary, write_json_new,
+    call_openai_chat_with_client, evaluate_scenes_concurrent_with_client, format_markdown_summary,
+    write_json_new,
 };
 use manga_ja_vi::gguf::run_export_pipeline;
+use manga_ja_vi::http::HttpClient;
 use manga_ja_vi::lzp::{extract_dpo_pairs, load_glossary_file, lzp_to_scene};
+use manga_ja_vi::opus::{OpusDataset, OpusMineOptions, download_opus_zip, mine_opus_moses_zip};
 use manga_ja_vi::prompt::PromptStyle;
+use manga_ja_vi::pronouns::{PronounRegister, classify_vi_registers};
 use manga_ja_vi::sft::{SftStyle, export_sft_examples, write_sft_jsonl};
 use manga_ja_vi::validate::validate_translation_with_checks;
 
@@ -38,9 +43,9 @@ enum EvalStyleArg {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Validate corpus integrity and print scene/page/balloon counts.
+    /// Validate corpus integrity and print scene/page/balloon counts + pronoun register coverage.
     Stats {
-        /// Also include extended + Vietnamese mastery corpora and validate every page + cue check.
+        /// Include extended + mastery + pronoun-complex corpora and validate every page + cue check.
         #[arg(long)]
         all: bool,
     },
@@ -50,7 +55,7 @@ enum Commands {
         train_files: Vec<PathBuf>,
         #[arg(long = "eval-file")]
         eval_files: Vec<PathBuf>,
-        /// Include all curated training files (train + train_extended + train_vietnamese_mastery).
+        /// Include all curated training files (base + extended + mastery + pronoun-complex).
         #[arg(long)]
         all: bool,
         #[arg(long, value_enum, default_value_t = SftStyle::Mixed)]
@@ -63,6 +68,32 @@ enum Commands {
         seed: u64,
         #[arg(long)]
         output: PathBuf,
+    },
+    /// Download and mine real Japanese->Vietnamese parallel corpora from OPUS with pronoun balancing.
+    FetchOpus {
+        #[arg(long, value_enum, default_value_t = OpusDataset::Opensubtitles2024)]
+        dataset: OpusDataset,
+        /// Optional pre-downloaded Moses .zip file (skips download when provided).
+        #[arg(long)]
+        zip_path: Option<PathBuf>,
+        #[arg(long, default_value = "data/raw/cache")]
+        cache_dir: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        bubbles_per_page: usize,
+        #[arg(long, default_value_t = 3)]
+        pages_per_scene: usize,
+        #[arg(long, default_value_t = 2000)]
+        max_scenes: usize,
+        #[arg(long, default_value_t = 250)]
+        max_per_register: usize,
+        #[arg(long, default_value_t = true)]
+        infer_guide: bool,
+        #[arg(long = "dedup-against")]
+        dedup_against: Vec<PathBuf>,
     },
     /// Evaluate a local or remote OpenAI-compatible model endpoint.
     Eval {
@@ -80,6 +111,9 @@ enum Commands {
         max_tokens: u32,
         #[arg(long, default_value_t = 1)]
         concurrency: usize,
+        /// Inject active Vietnamese pronoun lock from earlier pages on pages 2..N.
+        #[arg(long)]
+        lock_pronouns: bool,
         #[arg(long)]
         output: PathBuf,
         #[arg(long)]
@@ -151,6 +185,8 @@ enum Commands {
         concurrency: usize,
         #[arg(long, default_value_t = true)]
         strict_vi: bool,
+        #[arg(long, default_value_t = true)]
+        lock_pronouns: bool,
         #[arg(long)]
         sfx_lexicon: Option<PathBuf>,
     },
@@ -187,20 +223,44 @@ fn read_optional_guide(path: Option<&Path>) -> Result<String> {
     Ok(text.trim_start_matches('\u{feff}').trim().to_owned())
 }
 
+fn all_curated_train_files() -> Vec<PathBuf> {
+    let mut files = vec![PathBuf::from("data/train.jsonl")];
+    for candidate in [
+        "data/train_extended.jsonl",
+        "data/train_vietnamese_mastery.jsonl",
+        "data/train_pronoun_complex.jsonl",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.exists() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn all_curated_eval_files() -> Vec<PathBuf> {
+    let mut files = vec![PathBuf::from("data/eval.jsonl")];
+    let ext = PathBuf::from("data/eval_extended.jsonl");
+    if ext.exists() {
+        files.push(ext);
+    }
+    files
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Stats { all } => {
-            let mut train_paths = vec![PathBuf::from("data/train.jsonl")];
-            let mut eval_paths = vec![PathBuf::from("data/eval.jsonl")];
-            if all {
-                train_paths.push(PathBuf::from("data/train_extended.jsonl"));
-                let mastery = PathBuf::from("data/train_vietnamese_mastery.jsonl");
-                if mastery.exists() {
-                    train_paths.push(mastery);
-                }
-                eval_paths.push(PathBuf::from("data/eval_extended.jsonl"));
-            }
+            let train_paths = if all {
+                all_curated_train_files()
+            } else {
+                vec![PathBuf::from("data/train.jsonl")]
+            };
+            let eval_paths = if all {
+                all_curated_eval_files()
+            } else {
+                vec![PathBuf::from("data/eval.jsonl")]
+            };
             let train_refs: Vec<&Path> = train_paths.iter().map(PathBuf::as_path).collect();
             let eval_refs: Vec<&Path> = eval_paths.iter().map(PathBuf::as_path).collect();
             let (train, eval_set) = read_corpus(&train_refs, &eval_refs)?;
@@ -237,6 +297,25 @@ fn main() -> Result<()> {
             let eval_balloons: usize = eval_set.iter().flat_map(|s| s.pages.iter()).map(|p| p.ja.len()).sum();
             println!("train: {} scenes, {train_pages} pages, {train_balloons} balloons", train.len());
             println!("eval: {} scenes, {eval_pages} pages, {eval_balloons} balloons", eval_set.len());
+
+            if all {
+                let mut reg_counts: HashMap<PronounRegister, usize> = HashMap::new();
+                for scene in train.iter().chain(eval_set.iter()) {
+                    let lines: Vec<&str> = scene
+                        .pages
+                        .iter()
+                        .flat_map(|p| p.vi.iter().map(|(_, v)| v.as_str()))
+                        .collect();
+                    for reg in classify_vi_registers(&lines) {
+                        *reg_counts.entry(reg).or_insert(0) += 1;
+                    }
+                }
+                let summary: Vec<String> = PronounRegister::ALL
+                    .iter()
+                    .filter_map(|reg| reg_counts.get(reg).map(|cnt| format!("{}={cnt}", reg.slug())))
+                    .collect();
+                println!("pronoun_registers (scenes): {}", summary.join(", "));
+            }
         }
         Commands::ExportSft {
             train_files,
@@ -248,24 +327,20 @@ fn main() -> Result<()> {
             seed,
             output,
         } => {
-            let mut train_paths = train_files;
-            if train_paths.is_empty() {
-                train_paths.push(PathBuf::from("data/train.jsonl"));
-                if all {
-                    train_paths.push(PathBuf::from("data/train_extended.jsonl"));
-                    let mastery = PathBuf::from("data/train_vietnamese_mastery.jsonl");
-                    if mastery.exists() {
-                        train_paths.push(mastery);
-                    }
-                }
-            }
-            let mut eval_paths = eval_files;
-            if eval_paths.is_empty() {
-                eval_paths.push(PathBuf::from("data/eval.jsonl"));
-                if all {
-                    eval_paths.push(PathBuf::from("data/eval_extended.jsonl"));
-                }
-            }
+            let train_paths = if !train_files.is_empty() {
+                train_files
+            } else if all {
+                all_curated_train_files()
+            } else {
+                vec![PathBuf::from("data/train.jsonl")]
+            };
+            let eval_paths = if !eval_files.is_empty() {
+                eval_files
+            } else if all {
+                all_curated_eval_files()
+            } else {
+                vec![PathBuf::from("data/eval.jsonl")]
+            };
             let train_refs: Vec<&Path> = train_paths.iter().map(PathBuf::as_path).collect();
             let eval_refs: Vec<&Path> = eval_paths.iter().map(PathBuf::as_path).collect();
             let (train_scenes, _) = read_corpus(&train_refs, &eval_refs)?;
@@ -284,6 +359,69 @@ fn main() -> Result<()> {
                 output.display()
             );
         }
+        Commands::FetchOpus {
+            dataset,
+            zip_path,
+            cache_dir,
+            output,
+            prefix,
+            bubbles_per_page,
+            pages_per_scene,
+            max_scenes,
+            max_per_register,
+            infer_guide,
+            dedup_against,
+        } => {
+            let resolved_zip = match zip_path {
+                Some(p) => p,
+                None => download_opus_zip(dataset, &cache_dir)?,
+            };
+            let dedup_paths = if dedup_against.is_empty() {
+                let mut paths = all_curated_train_files();
+                paths.extend(all_curated_eval_files());
+                paths
+            } else {
+                dedup_against
+            };
+            let refs: Vec<&Path> = dedup_paths.iter().map(PathBuf::as_path).collect();
+            let existing = existing_source_pages(&refs)?;
+
+            let report = mine_opus_moses_zip(
+                &resolved_zip,
+                &OpusMineOptions {
+                    prefix: prefix.unwrap_or_else(|| dataset.slug().to_owned()),
+                    bubbles_per_page,
+                    pages_per_scene,
+                    max_scenes,
+                    max_per_register,
+                    infer_guide,
+                    existing_pages: existing,
+                },
+            )?;
+
+            if let Some(parent) = output.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = OpenOptions::new().write(true).create(true).truncate(true).open(&output)?;
+            for scene in &report.scenes {
+                writeln!(out, "{}", serde_json::to_string(scene)?)?;
+            }
+            let reg_str: Vec<String> = report
+                .register_pair_counts
+                .iter()
+                .map(|(slug, cnt)| format!("{slug}={cnt}"))
+                .collect();
+            println!(
+                "OPUS mined {} clean pair(s) from {} total line(s) -> {} balanced scene(s) in {}",
+                report.clean_pairs,
+                report.total_lines,
+                report.scenes.len(),
+                output.display()
+            );
+            println!("register_pairs: {}", reg_str.join(", "));
+        }
         Commands::Eval {
             base_url,
             model,
@@ -292,6 +430,7 @@ fn main() -> Result<()> {
             eval_files,
             max_tokens,
             concurrency,
+            lock_pronouns,
             output,
             markdown_out,
         } => {
@@ -312,14 +451,40 @@ fn main() -> Result<()> {
             let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let (_, heldout) = read_corpus(&[], &refs)?;
 
-            let call = |messages: &[manga_ja_vi::prompt::Message]| {
-                call_openai_chat(&base_url, api_key.as_deref(), &model, messages, 0.0, max_tokens, 90)
+            let make_worker = |_| {
+                let mut client = HttpClient::new(90);
+                let base_u = base_url.clone();
+                let key_opt = api_key.clone();
+                let mdl = model.clone();
+                move |messages: &[manga_ja_vi::prompt::Message]| {
+                    call_openai_chat_with_client(
+                        &mut client,
+                        &base_u,
+                        key_opt.as_deref(),
+                        &mdl,
+                        messages,
+                        0.0,
+                        max_tokens,
+                    )
+                }
             };
 
             let (report_json, md_text) = match style {
                 EvalStyleArg::Both => {
-                    let koharu = evaluate_scenes_concurrent(&heldout, PromptStyle::Koharu, concurrency, &call)?;
-                    let lilyzono = evaluate_scenes_concurrent(&heldout, PromptStyle::Lilyzono, concurrency, &call)?;
+                    let koharu = evaluate_scenes_concurrent_with_client(
+                        &heldout,
+                        PromptStyle::Koharu,
+                        concurrency,
+                        lock_pronouns,
+                        make_worker,
+                    )?;
+                    let lilyzono = evaluate_scenes_concurrent_with_client(
+                        &heldout,
+                        PromptStyle::Lilyzono,
+                        concurrency,
+                        lock_pronouns,
+                        make_worker,
+                    )?;
                     let md = format_markdown_summary(&model, &[&koharu, &lilyzono]);
                     let val = serde_json::json!({
                         "model": model,
@@ -334,6 +499,7 @@ fn main() -> Result<()> {
                         "covered_balloons": koharu.covered_balloons + lilyzono.covered_balloons,
                         "romaji_sfx_free_pages": koharu.romaji_sfx_free_pages + lilyzono.romaji_sfx_free_pages,
                         "translationese_free_pages": koharu.translationese_free_pages + lilyzono.translationese_free_pages,
+                        "pronoun_consistent_pages": koharu.pronoun_consistent_pages + lilyzono.pronoun_consistent_pages,
                         "cue_hits": koharu.cue_hits + lilyzono.cue_hits,
                         "cue_total": koharu.cue_total + lilyzono.cue_total,
                     });
@@ -345,7 +511,13 @@ fn main() -> Result<()> {
                     } else {
                         PromptStyle::Lilyzono
                     };
-                    let report = evaluate_scenes_concurrent(&heldout, st, concurrency, &call)?;
+                    let report = evaluate_scenes_concurrent_with_client(
+                        &heldout,
+                        st,
+                        concurrency,
+                        lock_pronouns,
+                        make_worker,
+                    )?;
                     let md = format_markdown_summary(&model, &[&report]);
                     let mut val = serde_json::to_value(&report)?;
                     val.as_object_mut()
@@ -421,7 +593,9 @@ fn main() -> Result<()> {
             dedup_against,
         } => {
             let dedup_paths = if dedup_against.is_empty() {
-                vec![PathBuf::from("data/train.jsonl"), PathBuf::from("data/eval.jsonl")]
+                let mut paths = all_curated_train_files();
+                paths.extend(all_curated_eval_files());
+                paths
             } else {
                 dedup_against
             };
@@ -465,6 +639,7 @@ fn main() -> Result<()> {
             daily_limit,
             concurrency,
             strict_vi,
+            lock_pronouns,
             sfx_lexicon,
         } => {
             let resolved_key = api_key.or_else(|| std::env::var("DISTILL_API_KEY").ok());
@@ -503,54 +678,58 @@ fn main() -> Result<()> {
 
             std::thread::scope(|scope| {
                 for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        if idx >= pending.len() {
-                            break;
-                        }
-                        let scene = &pending[idx];
-                        let res = distill_scene_with_options(
-                            scene,
-                            style,
-                            Duration::ZERO,
-                            lexicon.as_ref(),
-                            strict_vi,
-                            |messages| {
-                                if !min_gap.is_zero() {
-                                    let mut last_guard = rate_mutex.lock().unwrap();
-                                    if let Some(last) = *last_guard {
-                                        let elapsed = last.elapsed();
-                                        if elapsed < min_gap {
-                                            std::thread::sleep(min_gap - elapsed);
-                                        }
-                                    }
-                                    *last_guard = Some(Instant::now());
-                                }
-                                call_openai_chat(
-                                    &base_url,
-                                    resolved_key.as_deref(),
-                                    &model,
-                                    messages,
-                                    0.1,
-                                    1024,
-                                    90,
-                                )
-                            },
-                        );
-                        match res {
-                            Ok(distilled) => {
-                                let line = serde_json::to_string(&distilled).expect("serializable");
-                                {
-                                    let mut guard = out_mutex.lock().unwrap();
-                                    let _ = writeln!(guard, "{line}");
-                                    let _ = guard.flush();
-                                }
-                                let done_now = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                                println!("[ok] {} ({done_now}/{total})", scene.id);
+                    scope.spawn(|| {
+                        let mut client = HttpClient::new(90);
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= pending.len() {
+                                break;
                             }
-                            Err(err) => {
-                                skipped.fetch_add(1, Ordering::Relaxed);
-                                eprintln!("[skip] {}: {err}", scene.id);
+                            let scene = &pending[idx];
+                            let res = distill_scene_with_options(
+                                scene,
+                                style,
+                                Duration::ZERO,
+                                lexicon.as_ref(),
+                                strict_vi,
+                                lock_pronouns,
+                                |messages| {
+                                    if !min_gap.is_zero() {
+                                        let mut last_guard = rate_mutex.lock().unwrap();
+                                        if let Some(last) = *last_guard {
+                                            let elapsed = last.elapsed();
+                                            if elapsed < min_gap {
+                                                std::thread::sleep(min_gap - elapsed);
+                                            }
+                                        }
+                                        *last_guard = Some(Instant::now());
+                                    }
+                                    call_openai_chat_with_client(
+                                        &mut client,
+                                        &base_url,
+                                        resolved_key.as_deref(),
+                                        &model,
+                                        messages,
+                                        0.1,
+                                        1024,
+                                    )
+                                },
+                            );
+                            match res {
+                                Ok(distilled) => {
+                                    let line = serde_json::to_string(&distilled).expect("serializable");
+                                    {
+                                        let mut guard = out_mutex.lock().unwrap();
+                                        let _ = writeln!(guard, "{line}");
+                                        let _ = guard.flush();
+                                    }
+                                    let done_now = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                                    println!("[ok] {} ({done_now}/{total})", scene.id);
+                                }
+                                Err(err) => {
+                                    skipped.fetch_add(1, Ordering::Relaxed);
+                                    eprintln!("[skip] {}: {err}", scene.id);
+                                }
                             }
                         }
                     });

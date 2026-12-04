@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::data::{PageChecks, map_entries_to_map, parse_unique_json_object};
+use crate::pronouns::check_pronoun_drift;
 
 const ROMAJI_SFX_TOKENS: &[&str] = &[
     "ko-on",
@@ -61,6 +62,7 @@ pub struct ValidationResult {
     pub romaji_sfx_free: bool,
     pub translationese_free: bool,
     pub conciseness_ok: bool,
+    pub pronoun_consistent: bool,
     pub glossary_hits: usize,
     pub glossary_total: usize,
     pub cue_hits: usize,
@@ -130,7 +132,6 @@ pub fn detect_translationese<'a>(vi: &str, glossary: &[(String, String)]) -> Opt
         }
     }
 
-    // Check for unaccented Vietnamese sentence leaks (4+ alphabetic words, all ASCII, no glossary match).
     let words: Vec<&str> = vi
         .split_whitespace()
         .filter(|w| w.chars().any(|c| c.is_alphabetic()))
@@ -232,6 +233,31 @@ pub fn validate_translation_with_checks(
     allow_fences: bool,
     strict_vi: bool,
 ) -> ValidationResult {
+    validate_translation_full(
+        raw,
+        source,
+        previous_source,
+        previous_translation,
+        None,
+        glossary,
+        checks,
+        allow_fences,
+        strict_vi,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_translation_full(
+    raw: &str,
+    source: &[(String, String)],
+    previous_source: Option<&[(String, String)]>,
+    previous_translation: Option<&[(String, String)]>,
+    previous_vi_pages: Option<&[Vec<String>]>,
+    glossary: &[(String, String)],
+    checks: Option<&PageChecks>,
+    allow_fences: bool,
+    strict_vi: bool,
+) -> ValidationResult {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -286,6 +312,7 @@ pub fn validate_translation_with_checks(
     let mut romaji_sfx_free = true;
     let mut translationese_free = true;
     let mut conciseness_ok = true;
+    let mut pronoun_consistent = true;
     let mut glossary_hits = 0usize;
     let mut glossary_total = 0usize;
     let mut cue_hits = 0usize;
@@ -350,6 +377,22 @@ pub fn validate_translation_with_checks(
             if echoed >= 2 && 2 * echoed >= source.len() {
                 echo_free = false;
                 errors.push(format!("echoed_previous_page: {echoed}/{}", source.len()));
+            }
+        }
+
+        if let Some(prev_pages) = previous_vi_pages
+            && !prev_pages.is_empty()
+        {
+            let prev_refs: Vec<&[String]> = prev_pages.iter().map(Vec::as_slice).collect();
+            let curr_ja: Vec<String> = source.iter().map(|(_, j)| j.clone()).collect();
+            let curr_vi: Vec<String> = tr_entries.iter().map(|(_, v)| v.clone()).collect();
+            if let Some(drift_msg) = check_pronoun_drift(&prev_refs, &curr_vi, &curr_ja) {
+                pronoun_consistent = false;
+                if strict_vi {
+                    errors.push(drift_msg);
+                } else {
+                    warnings.push(drift_msg);
+                }
             }
         }
 
@@ -431,6 +474,7 @@ pub fn validate_translation_with_checks(
         romaji_sfx_free,
         translationese_free,
         conciseness_ok,
+        pronoun_consistent,
         glossary_hits,
         glossary_total,
         cue_hits,

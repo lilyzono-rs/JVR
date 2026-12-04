@@ -14,6 +14,7 @@ from transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYu
 
 from manga_data import (
     BASE_MODEL,
+    BASE_MODEL_1_8B,
     BASE_REVISION,
     Page,
     ROOT,
@@ -150,11 +151,24 @@ def chat_ids(tokenizer, messages):
     )
 
 
-def _encode_turn(tokenizer, messages, max_length, label):
+def _trim_history_to_fit(tokenizer, messages, max_length):
+    """Drop oldest (user, assistant) history pair while keeping system + current turn."""
+    trimmed = list(messages)
+    while len(trimmed) > 3:
+        full = chat_ids(tokenizer, trimmed)
+        if len(full) <= max_length:
+            return trimmed
+        # Index 0 is system, indices 1..2 are the oldest history exchange.
+        del trimmed[1:3]
+    return trimmed
+
+
+def _encode_turn(tokenizer, messages, max_length, label, auto_truncate=False):
     if len(messages) < 2 or messages[-1]["role"] != "assistant":
         raise ValueError(f"{label}: expected final message to be assistant")
-    source = chat_ids(tokenizer, messages[:-1])
-    full = chat_ids(tokenizer, messages)
+    chosen = _trim_history_to_fit(tokenizer, messages, max_length) if auto_truncate else messages
+    source = chat_ids(tokenizer, chosen[:-1])
+    full = chat_ids(tokenizer, chosen)
     if len(full) > max_length:
         raise ValueError(f"{label} has {len(full)} tokens, over {max_length}")
     if full[:len(source)] != source or len(full) <= len(source):
@@ -162,7 +176,7 @@ def _encode_turn(tokenizer, messages, max_length, label):
     return full, len(source)
 
 
-def sft_examples_from_jsonl(tokenizer, path, max_length):
+def sft_examples_from_jsonl(tokenizer, path, max_length, auto_truncate=False):
     """Load pre-rendered ChatML SFT turns exported by `manga-ja-vi export-sft`."""
     samples = []
     with Path(path).open(encoding="utf-8-sig") as handle:
@@ -171,13 +185,15 @@ def sft_examples_from_jsonl(tokenizer, path, max_length):
                 continue
             record = json.loads(line)
             label = record.get("id", f"{path}:{line_num}")
-            samples.append(_encode_turn(tokenizer, record["messages"], max_length, label))
+            samples.append(
+                _encode_turn(tokenizer, record["messages"], max_length, label, auto_truncate=auto_truncate)
+            )
     if not samples:
         raise ValueError(f"No SFT turns in {path}")
     return samples
 
 
-def training_examples(tokenizer, scenes, max_length, *, style="koharu"):
+def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_truncate=False):
     styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
     samples = []
     for scene in scenes:
@@ -199,7 +215,13 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu"):
                 )
                 messages = prompt + [{"role": "assistant", "content": json_object(target_vi)}]
                 samples.append(
-                    _encode_turn(tokenizer, messages, max_length, f"{scene.id}/{index + 1} [{current_style}]")
+                    _encode_turn(
+                        tokenizer,
+                        messages,
+                        max_length,
+                        f"{scene.id}/{index + 1} [{current_style}]",
+                        auto_truncate=auto_truncate,
+                    )
                 )
     return samples
 
@@ -212,6 +234,17 @@ def _lr_multiplier(step, total_steps, schedule, warmup_ratio):
         return float(step + 1) / float(warmup_steps)
     progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
     return max(0.1, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
+def _build_optimizer(trainable, learning_rate, weight_decay, optimizer_kind):
+    if optimizer_kind == "paged_adamw_8bit":
+        try:
+            from bitsandbytes.optim import PagedAdamW8bit
+
+            return PagedAdamW8bit(trainable, lr=learning_rate, weight_decay=weight_decay)
+        except Exception as err:
+            print(f"[warn] PagedAdamW8bit unavailable ({err}); falling back to torch.optim.AdamW", flush=True)
+    return torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=weight_decay)
 
 
 @torch.inference_mode()
@@ -253,6 +286,7 @@ def train_adapter(
     lr_schedule="cosine",
     warmup_ratio=0.1,
     weight_decay=0.01,
+    optimizer_kind="paged_adamw_8bit",
 ):
     base.config.use_cache = False
     base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -275,7 +309,7 @@ def train_adapter(
     if not trainable:
         raise RuntimeError("No LoRA weights were attached")
     model.print_trainable_parameters()
-    optimizer = torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=weight_decay)
+    optimizer = _build_optimizer(trainable, learning_rate, weight_decay, optimizer_kind)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lr_lambda=lambda step: _lr_multiplier(step, steps, lr_schedule, warmup_ratio),
@@ -350,6 +384,7 @@ def generator(model, tokenizer, max_new_tokens=192):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preset", choices=("hymt3-7b", "hymt3-1.8b"), default=None, help="Shortcut preset for base model & revision")
     parser.add_argument("--model-dir", type=Path, help="Local copy of the pinned Hugging Face checkpoint")
     parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B or tencent/Hy-MT3-1.8B)")
     parser.add_argument("--base-revision", default=BASE_REVISION, help="Model git revision or branch")
@@ -361,11 +396,13 @@ def main():
     parser.add_argument("--steps", type=int, default=30)
     parser.add_argument("--epochs", type=float, default=None, help="Optional epoch count (overrides --steps)")
     parser.add_argument("--max-length", type=int, default=768)
+    parser.add_argument("--auto-truncate-history", action="store_true", help="Drop oldest history pages if a turn exceeds --max-length")
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--learning-rate", type=float, default=5e-5)
     parser.add_argument("--lr-schedule", choices=("cosine", "constant"), default="cosine")
     parser.add_argument("--warmup-ratio", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--optimizer", choices=("paged_adamw_8bit", "adamw"), default="paged_adamw_8bit")
     parser.add_argument("--lora-r", type=int, default=8)
     parser.add_argument("--lora-alpha", type=int, default=16)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
@@ -378,6 +415,14 @@ def main():
     parser.add_argument("--seed", type=int, default=4126)
     parser.add_argument("--adapter", type=Path, help="Evaluate a saved adapter; skip training")
     args = parser.parse_args()
+
+    if args.preset == "hymt3-1.8b":
+        args.base_model = BASE_MODEL_1_8B
+        args.base_revision = "main"
+    elif args.preset == "hymt3-7b":
+        args.base_model = BASE_MODEL
+        args.base_revision = BASE_REVISION
+
     if args.steps < 1 or args.max_length < 1 or args.learning_rate <= 0 or args.grad_accum < 1:
         parser.error("Steps, max length, grad_accum, and learning rate must be positive")
     if args.epochs is not None and args.epochs <= 0:
@@ -404,6 +449,7 @@ def main():
         "quantization": "NF4",
         "style": args.style,
         "sft_train": str(args.sft_train) if args.sft_train else None,
+        "optimizer": args.optimizer,
     }
     if args.adapter is not None:
         model = PeftModel.from_pretrained(base, args.adapter)
@@ -414,9 +460,13 @@ def main():
         return
 
     if args.sft_train is not None:
-        samples = sft_examples_from_jsonl(tokenizer, args.sft_train, args.max_length)
+        samples = sft_examples_from_jsonl(
+            tokenizer, args.sft_train, args.max_length, auto_truncate=args.auto_truncate_history
+        )
     else:
-        samples = training_examples(tokenizer, train, args.max_length, style=args.style)
+        samples = training_examples(
+            tokenizer, train, args.max_length, style=args.style, auto_truncate=args.auto_truncate_history
+        )
 
     total_steps = (
         max(1, math.ceil(args.epochs * len(samples) / args.grad_accum))
@@ -424,7 +474,9 @@ def main():
         else args.steps
     )
     eval_samples = (
-        training_examples(tokenizer, heldout, args.max_length, style=eval_style)
+        training_examples(
+            tokenizer, heldout, args.max_length, style=eval_style, auto_truncate=True
+        )
         if args.eval_every > 0
         else None
     )
@@ -453,6 +505,7 @@ def main():
         lr_schedule=args.lr_schedule,
         warmup_ratio=args.warmup_ratio,
         weight_decay=args.weight_decay,
+        optimizer_kind=args.optimizer,
     )
     config = model.peft_config["default"]
     config.base_model_name_or_path = args.base_model
