@@ -1,12 +1,14 @@
 """Run a 4-bit LoRA pilot on Hy-MT3 7B and compare the adapter to the base."""
 
 import argparse
-import random
 from pathlib import Path
+import random
+import sys
 
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
-from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from transformers import AutoConfig, AutoTokenizer, BitsAndBytesConfig, GenerationConfig
+from transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1ForCausalLM
 
 from evaluate import evaluate, write_report
 from manga_data import BASE_MODEL, BASE_REVISION, json_object, prompt_for, training_corpus
@@ -15,9 +17,27 @@ from manga_data import BASE_MODEL, BASE_REVISION, json_object, prompt_for, train
 def load_base(model_dir):
     source = str(model_dir.resolve()) if model_dir else BASE_MODEL
     options = {"local_files_only": True} if model_dir else {"revision": BASE_REVISION}
+    weights = {}
+    if sys.platform == "win32":
+        from huggingface_hub import snapshot_download
+        from windows_checkpoint import windows_state_dict
+
+        if model_dir is None:
+            source = snapshot_download(
+                BASE_MODEL, revision=BASE_REVISION, allow_patterns=["*.json", "*.jinja", "*.safetensors"]
+            )
+        # Transformers 5.6 reserves all mapped shards at once on Windows.
+        # Read only one tensor at a time to keep commit usage bounded.
+        weights = {
+            "config": AutoConfig.from_pretrained(source, local_files_only=True),
+            "generation_config": GenerationConfig.from_pretrained(source, local_files_only=True),
+            "state_dict": windows_state_dict(Path(source)),
+        }
+        options = {"local_files_only": True}
+
     tokenizer = AutoTokenizer.from_pretrained(source, **options)
-    model = AutoModelForCausalLM.from_pretrained(
-        source,
+    model = HunYuanDenseV1ForCausalLM.from_pretrained(
+        None if weights else source,
         dtype=torch.bfloat16,
         device_map={"": 0},
         quantization_config=BitsAndBytesConfig(
@@ -26,6 +46,7 @@ def load_base(model_dir):
             bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=torch.bfloat16,
         ),
+        **weights,
         **options,
     )
     return model, tokenizer

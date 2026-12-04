@@ -43,4 +43,6 @@ python -m venv .venv
 
 Nếu đã tải checkpoint đúng revision vào một thư mục, thêm `--model-dir <thư_mục_checkpoint>`. Lệnh lưu kết quả của model nền, loss từng bước, adapter LoRA và kết quả sau huấn luyện trong thư mục đầu ra mới. Hai lần đánh giá trong `train.py` dùng cùng trọng số nền lượng tử NF4 và cùng cấu hình sinh văn bản.
 
+Trên Windows, loader ánh xạ từng trọng số ở chế độ chỉ đọc để giảm bộ nhớ cam kết khi nạp checkpoint. Nếu hệ thống vẫn báo lỗi cấp phát CUDA trong lúc nạp, hãy kiểm tra bộ nhớ cam kết đang dùng trước khi chạy lại.
+
 Bộ thoại nhỏ này dùng để kiểm tra quy trình huấn luyện và tích hợp. Đánh giá chất lượng dịch cần tập độc lập lớn hơn và biên tập viên đọc đối chiếu tiếng Nhật.
