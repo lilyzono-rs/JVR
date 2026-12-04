@@ -5,3 +5,8 @@ __pycache__/
 *.pyc
 *.gguf
 *.safetensors
+data/raw/
+data/distilled/
+data/dpo/
+outputs/
+.ipynb_checkpoints/
