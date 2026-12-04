@@ -1,6 +1,7 @@
 """Run a 4-bit LoRA pilot or full dual-format SFT on Hy-MT3 (7B / 1.8B)."""
 
 import argparse
+import json
 from pathlib import Path
 import random
 import sys
@@ -10,10 +11,10 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, GenerationConfig
 from transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1ForCausalLM
 
-from evaluate import evaluate, write_report
 from manga_data import (
     BASE_MODEL,
     BASE_REVISION,
+    Page,
     ROOT,
     json_object,
     lilyzono_keys,
@@ -21,7 +22,76 @@ from manga_data import (
     read_corpus,
     remap_keys,
     training_corpus,
+    validate_translation,
 )
+
+
+def evaluate(scenes, generate, *, style="koharu"):
+    """Evaluate held-out scenes with the given generation function."""
+    results = []
+    exact = 0
+    covered = 0
+    for scene in scenes:
+        history = []
+        prev_src = None
+        prev_tr = None
+        for index, page in enumerate(scene.pages, start=1):
+            if style == "lilyzono":
+                keys = lilyzono_keys(len(page.ja))
+                source = remap_keys(page.ja, keys)
+                reference = remap_keys(page.vi, keys)
+            else:
+                source = page.ja
+                reference = page.vi
+
+            raw = generate(
+                prompt_for(
+                    page.ja,
+                    history,
+                    style=style,
+                    guide=scene.guide,
+                    glossary=scene.glossary,
+                    sfx_keys=page.sfx_keys,
+                    panels=page.panels,
+                )
+            )
+            check = validate_translation(
+                raw,
+                source,
+                previous_source=prev_src,
+                previous_translation=prev_tr,
+                glossary=scene.glossary,
+            )
+            predicted = check["parsed"]
+            if predicted is not None:
+                history.append(Page(page.ja, remap_keys(predicted, list(page.ja.keys()))))
+                prev_src = source
+                prev_tr = predicted
+                covered += len(predicted)
+                exact += sum(predicted[k].strip() == ref for k, ref in reference.items())
+            results.append({
+                "scene": scene.id,
+                "page": index,
+                "reference": reference,
+                "prediction": predicted,
+                "errors": check["errors"],
+                "raw_if_invalid": raw if predicted is None else None,
+            })
+            print(f"[{style}] {scene.id}/{index}: {'valid' if check['ok'] else 'invalid'}", flush=True)
+    return {
+        "valid_pages": sum(r["prediction"] is not None for r in results),
+        "pages": len(results),
+        "balloons": sum(len(r["reference"]) for r in results),
+        "covered_balloons": covered,
+        "exact_reference_matches": exact,
+        "results": results,
+    }
+
+
+def write_report(path, report):
+    with Path(path).open("x", encoding="utf-8", newline="\n") as output:
+        json.dump(report, output, ensure_ascii=False, indent=2)
+        output.write("\n")
 
 
 def _model_cls_for(base_model):
