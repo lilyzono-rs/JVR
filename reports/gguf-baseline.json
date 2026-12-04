@@ -1,0 +1,173 @@
+{
+  "model": "tencent/Hy-MT3-7B-GGUF",
+  "quantization": "Q4_K_M",
+  "valid_pages": 12,
+  "pages": 12,
+  "balloons": 27,
+  "covered_balloons": 27,
+  "exact_reference_matches": 0,
+  "results": [
+    {
+      "scene": "eval-hospital",
+      "page": 1,
+      "reference": {
+        "1": "Chị ơi, ở đây với em đến lúc tiêm xong nhé.",
+        "2": "Ừ. Chị sẽ nắm tay em đến lúc xong."
+      },
+      "prediction": {
+        "1": "Chị gái ơi, ở đây cho đến khi tiêm xong nhé.",
+        "2": "Ừ. Chị sẽ nắm tay em cho đến khi xong."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-hospital",
+      "page": 2,
+      "reference": {
+        "1": "…Xong chưa chị?",
+        "2": "Chưa. Nhưng em không cần bóp tay chị mạnh thế đâu."
+      },
+      "prediction": {
+        "1": "...đã xong rồi à?",
+        "2": "Chưa. Nhưng em không cần nắm tay chị chặt như vậy đâu."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-hospital",
+      "page": 3,
+      "reference": {
+        "1": "Hay là người đau lại là chị?",
+        "2": "Hơi đau thôi.",
+        "3": "Phì."
+      },
+      "prediction": {
+        "1": "Đau à, chẳng lẽ là bên đó hả?",
+        "2": "Chỉ một chút thôi.",
+        "3": "Hừm."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-observatory",
+      "page": 1,
+      "reference": {
+        "1": "Anh Mio ơi, em cắm Bộ Nối Sao vào đâu ạ?",
+        "2": "Bộ Nối Sao cắm ở đế bên phải. Em để đầu cắm hướng xuống nhé."
+      },
+      "prediction": {
+        "1": "Tiền bối Mio, tôi cần nối Star Tsugi vào đâu vậy?",
+        "2": "Star Tsugi thì là bảng bên phải đó. Hãy để đầu nối hướng xuống nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-observatory",
+      "page": 2,
+      "reference": {
+        "1": "BÍP",
+        "2": "Cắm xong thì nó sáng xanh rồi ạ.",
+        "3": "Đúng rồi. Tiếp theo em lùi lại một vạch nhé."
+      },
+      "prediction": {
+        "1": "Tích.",
+        "2": "Nối xong thì nó sáng màu xanh rồi.",
+        "3": "Vậy là đúng rồi. Lần sau hãy quay vạch đo lại một bậc nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-observatory",
+      "page": 3,
+      "reference": {
+        "1": "Giờ cứ chờ và đừng chạm vào nữa, đúng không anh?",
+        "2": "Ừ. Cửa sổ chắc sắp mở rồi."
+      },
+      "prediction": {
+        "1": "Vậy là cứ để yên không chạm vào mà chờ đúng không?",
+        "2": "Ừ. Chẳng mấy chốc cửa sổ sẽ mở thôi."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-studio",
+      "page": 1,
+      "reference": {
+        "1": "Fumi, cho tớ xin lỗi trước nhé. Hình như tớ xóa mất bản thu rồi.",
+        "2": "…Hình như là sao?"
+      },
+      "prediction": {
+        "1": "Fumi, để tớ xin lỗi trước nhé. Có lẽ tớ đã xóa bản ghi âm rồi.",
+        "2": "...Có lẽ là sao?"
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-studio",
+      "page": 2,
+      "reference": {
+        "1": "Tớ tưởng mất rồi, nhưng có khi nó vẫn còn trên máy khác.",
+        "2": "Vậy đi xem trước khi kết luận đi."
+      },
+      "prediction": {
+        "1": "Tớ tưởng nó đã biến mất rồi, nhưng có lẽ vẫn còn sót lại trên một thiết bị khác.",
+        "2": "Vậy thì, trước khi kết luận vội, mình đi xem nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-studio",
+      "page": 3,
+      "reference": {
+        "1": "Đây rồi! Này, nghe thấy rồi.",
+        "2": "May quá. Lần sau hai đứa mình cùng kiểm tra nhé."
+      },
+      "prediction": {
+        "1": "Tìm thấy rồi! Này, nghe thấy mà.",
+        "2": "May quá. Lần sau hai đứa cùng kiểm tra nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-courtyard",
+      "page": 1,
+      "reference": {
+        "1": "Bà ơi, chuông reo thì bà đến đón cháu nhé.",
+        "2": "Ừ. Bà sẽ đợi cháu bên cổng."
+      },
+      "prediction": {
+        "1": "Bà ơi, khi chuông reo thì bà đến đón nhé.",
+        "2": "Được rồi. Bà sẽ đợi bên cạnh cổng nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-courtyard",
+      "page": 2,
+      "reference": {
+        "1": "BOONG",
+        "2": "Ơ? Bà đến rồi ạ?",
+        "3": "Ừ. Hôm nay bà đến hơi sớm."
+      },
+      "prediction": {
+        "1": "Ko-on",
+        "2": "Ồ? Bà đã đến rồi à?",
+        "3": "Ừ. Hôm nay bà đến sớm một chút nhé."
+      },
+      "raw_if_invalid": null
+    },
+    {
+      "scene": "eval-courtyard",
+      "page": 3,
+      "reference": {
+        "1": "Cháu xin lỗi vì để bà đợi.",
+        "2": "Không sao đâu. Nào, mình về nhé."
+      },
+      "prediction": {
+        "1": "Xin lỗi vì đã để bà chờ.",
+        "2": "Không sao đâu. Nào, về thôi nhé."
+      },
+      "raw_if_invalid": null
+    }
+  ]
+}
