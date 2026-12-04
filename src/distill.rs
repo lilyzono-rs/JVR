@@ -8,9 +8,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::data::{Page, koharu_keys, lilyzono_keys, parse_json_unique_keys, remap_keys};
-use crate::prompt::{HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for};
-use crate::validate::validate_translation;
+use crate::data::{
+    Page, SfxLexicon, koharu_keys, lilyzono_keys, parse_json_unique_keys, remap_keys,
+};
+use crate::prompt::{
+    HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for, teacher_system_for_distill,
+};
+use crate::validate::validate_translation_with_checks;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RawPage {
@@ -93,10 +97,40 @@ pub fn read_done_ids(output_path: &Path) -> Result<HashSet<String>> {
     Ok(done)
 }
 
+fn match_sfx_hints(ja_lines: &[String], lexicon: Option<&SfxLexicon>) -> Vec<(String, String)> {
+    let Some(lex) = lexicon else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in &lex.entries {
+        if ja_lines.iter().any(|line| line.contains(&entry.ja)) {
+            out.push((entry.ja.clone(), entry.vi.clone()));
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn distill_scene<F>(
     raw_scene: &RawScene,
     style: PromptStyle,
     sleep_duration: Duration,
+    mut caller: F,
+) -> Result<DistilledScene>
+where
+    F: FnMut(&[Message]) -> Result<String>,
+{
+    distill_scene_with_options(raw_scene, style, sleep_duration, None, true, &mut caller)
+}
+
+pub fn distill_scene_with_options<F>(
+    raw_scene: &RawScene,
+    style: PromptStyle,
+    sleep_duration: Duration,
+    lexicon: Option<&SfxLexicon>,
+    strict_vi: bool,
     mut caller: F,
 ) -> Result<DistilledScene>
 where
@@ -107,6 +141,13 @@ where
         let s = v.as_str().context("glossary values must be strings")?.to_owned();
         glossary_pairs.push((k.clone(), s));
     }
+
+    let all_ja: Vec<String> = raw_scene
+        .pages
+        .iter()
+        .flat_map(|p| p.ja.iter().cloned())
+        .collect();
+    let sfx_hints = match_sfx_hints(&all_ja, lexicon);
 
     let mut history: Vec<Page> = Vec::new();
     let mut prev_source: Option<Vec<(String, String)>> = None;
@@ -130,13 +171,13 @@ where
         };
 
         let mut parsed_opt = None;
-        let mut last_errors = Vec::new();
+        let mut last_errors: Vec<String> = Vec::new();
         for attempt in 0..2 {
             if !sleep_duration.is_zero() && (page_idx > 0 || attempt > 0) {
                 thread::sleep(sleep_duration);
             }
             let hist_slice: &[Page] = if attempt == 0 { &history } else { &[] };
-            let messages = prompt_for(
+            let mut messages = prompt_for(
                 &source_k,
                 hist_slice,
                 style,
@@ -147,14 +188,23 @@ where
                 None,
                 HISTORY_CHARS_LILYZONO,
             );
+            messages[0].content = teacher_system_for_distill(&messages[0].content, &sfx_hints);
+            if attempt == 1 && !last_errors.is_empty() {
+                messages[0].content.push_str(&format!(
+                    "\n\n[Retry Correction]\nPrevious output failed validation checks: {}. Fix every listed issue and output valid JSON only.",
+                    last_errors.join("; ")
+                ));
+            }
             let reply = caller(&messages)?;
-            let check = validate_translation(
+            let check = validate_translation_with_checks(
                 &reply,
                 &eval_source,
                 prev_source.as_deref(),
                 prev_translation.as_deref(),
                 &glossary_pairs,
+                None,
                 true,
+                strict_vi,
             );
             if check.ok {
                 parsed_opt = check.parsed;

@@ -5,4 +5,5 @@ pub mod eval;
 pub mod gguf;
 pub mod lzp;
 pub mod prompt;
+pub mod sft;
 pub mod validate;

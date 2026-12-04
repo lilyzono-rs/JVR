@@ -2,13 +2,14 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::data::{Page, Scene, koharu_keys, lilyzono_keys, map_entries_to_map, remap_keys};
 use crate::prompt::{HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for};
-use crate::validate::validate_translation;
+use crate::validate::validate_translation_with_checks;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PageEvalResult {
@@ -18,6 +19,11 @@ pub struct PageEvalResult {
     pub reference: serde_json::Value,
     pub prediction: Option<serde_json::Value>,
     pub strict_ok: bool,
+    pub romaji_sfx_free: bool,
+    pub translationese_free: bool,
+    pub concise: bool,
+    pub cue_hits: usize,
+    pub cue_total: usize,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
     pub raw_if_invalid: Option<String>,
@@ -36,8 +42,13 @@ pub struct EvalReport {
     pub cjk_free_pages: usize,
     pub echo_free_pages: usize,
     pub repetition_free_pages: usize,
+    pub romaji_sfx_free_pages: usize,
+    pub translationese_free_pages: usize,
+    pub concise_pages: usize,
     pub glossary_hits: usize,
     pub glossary_total: usize,
+    pub cue_hits: usize,
+    pub cue_total: usize,
     pub results: Vec<PageEvalResult>,
 }
 
@@ -49,134 +60,280 @@ fn pairs_to_json_value(pairs: &[(String, String)]) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+fn evaluate_single_scene<F>(
+    scene: &Scene,
+    style: PromptStyle,
+    mut generate: F,
+) -> Result<(Vec<PageEvalResult>, SceneStats)>
+where
+    F: FnMut(&[Message]) -> Result<String>,
+{
+    let mut results = Vec::with_capacity(scene.pages.len());
+    let mut stats = SceneStats::default();
+    let mut history: Vec<Page> = Vec::new();
+    let mut prev_source: Option<Vec<(String, String)>> = None;
+    let mut prev_translation: Option<Vec<(String, String)>> = None;
+
+    for (idx, page) in scene.pages.iter().enumerate() {
+        let page_num = idx + 1;
+        let (source, reference) = match style {
+            PromptStyle::Lilyzono => {
+                let keys = lilyzono_keys(page.ja.len());
+                (remap_keys(&page.ja, &keys)?, remap_keys(&page.vi, &keys)?)
+            }
+            PromptStyle::Koharu => (page.ja.clone(), page.vi.clone()),
+        };
+        stats.balloons += reference.len();
+
+        let messages = prompt_for(
+            &page.ja,
+            &history,
+            style,
+            &scene.guide,
+            &scene.glossary,
+            &page.sfx_keys,
+            &page.panels,
+            None,
+            HISTORY_CHARS_LILYZONO,
+        );
+        let raw = generate(&messages)?;
+        let check = validate_translation_with_checks(
+            &raw,
+            &source,
+            prev_source.as_deref(),
+            prev_translation.as_deref(),
+            &scene.glossary,
+            Some(&page.checks),
+            true,
+            false,
+        );
+
+        if check.kana_free {
+            stats.kana_free_pages += 1;
+        }
+        if check.cjk_free {
+            stats.cjk_free_pages += 1;
+        }
+        if check.echo_free {
+            stats.echo_free_pages += 1;
+        }
+        if check.repetition_free {
+            stats.repetition_free_pages += 1;
+        }
+        if check.romaji_sfx_free {
+            stats.romaji_sfx_free_pages += 1;
+        }
+        if check.translationese_free {
+            stats.translationese_free_pages += 1;
+        }
+        if check.conciseness_ok {
+            stats.concise_pages += 1;
+        }
+        if check.ok {
+            stats.strict_pass_pages += 1;
+        }
+        stats.glossary_hits += check.glossary_hits;
+        stats.glossary_total += check.glossary_total;
+        stats.cue_hits += check.cue_hits;
+        stats.cue_total += check.cue_total;
+
+        let pred_json = if let Some(ref pred) = check.parsed {
+            stats.valid_pages += 1;
+            stats.covered_balloons += pred.len();
+            let ref_map = map_entries_to_map(&reference);
+            stats.exact += pred
+                .iter()
+                .filter(|(k, v)| ref_map.get(k.as_str()).is_some_and(|&r| v.trim() == r))
+                .count();
+
+            let k_keys = koharu_keys(page.ja.len());
+            let pred_k = remap_keys(pred, &k_keys)?;
+            history.push(Page::new(page.ja.clone(), pred_k));
+            prev_source = Some(source.clone());
+            prev_translation = Some(pred.clone());
+            Some(pairs_to_json_value(pred))
+        } else {
+            None
+        };
+
+        results.push(PageEvalResult {
+            scene: scene.id.clone(),
+            page: page_num,
+            style: style.as_str().to_owned(),
+            reference: pairs_to_json_value(&reference),
+            prediction: pred_json.clone(),
+            strict_ok: check.ok,
+            romaji_sfx_free: check.romaji_sfx_free,
+            translationese_free: check.translationese_free,
+            concise: check.conciseness_ok,
+            cue_hits: check.cue_hits,
+            cue_total: check.cue_total,
+            errors: check.errors,
+            warnings: check.warnings,
+            raw_if_invalid: if pred_json.is_none() { Some(raw) } else { None },
+        });
+    }
+
+    Ok((results, stats))
+}
+
+#[derive(Default)]
+struct SceneStats {
+    valid_pages: usize,
+    strict_pass_pages: usize,
+    balloons: usize,
+    covered_balloons: usize,
+    exact: usize,
+    kana_free_pages: usize,
+    cjk_free_pages: usize,
+    echo_free_pages: usize,
+    repetition_free_pages: usize,
+    romaji_sfx_free_pages: usize,
+    translationese_free_pages: usize,
+    concise_pages: usize,
+    glossary_hits: usize,
+    glossary_total: usize,
+    cue_hits: usize,
+    cue_total: usize,
+}
+
+impl SceneStats {
+    fn accumulate(&mut self, other: &SceneStats) {
+        self.valid_pages += other.valid_pages;
+        self.strict_pass_pages += other.strict_pass_pages;
+        self.balloons += other.balloons;
+        self.covered_balloons += other.covered_balloons;
+        self.exact += other.exact;
+        self.kana_free_pages += other.kana_free_pages;
+        self.cjk_free_pages += other.cjk_free_pages;
+        self.echo_free_pages += other.echo_free_pages;
+        self.repetition_free_pages += other.repetition_free_pages;
+        self.romaji_sfx_free_pages += other.romaji_sfx_free_pages;
+        self.translationese_free_pages += other.translationese_free_pages;
+        self.concise_pages += other.concise_pages;
+        self.glossary_hits += other.glossary_hits;
+        self.glossary_total += other.glossary_total;
+        self.cue_hits += other.cue_hits;
+        self.cue_total += other.cue_total;
+    }
+}
+
 pub fn evaluate_scenes<F>(scenes: &[Scene], style: PromptStyle, mut generate: F) -> Result<EvalReport>
 where
     F: FnMut(&[Message]) -> Result<String>,
 {
     let mut results = Vec::new();
-    let mut valid_pages = 0usize;
-    let mut strict_pass_pages = 0usize;
-    let mut balloons = 0usize;
-    let mut covered_balloons = 0usize;
-    let mut exact = 0usize;
-    let mut kana_free_pages = 0usize;
-    let mut cjk_free_pages = 0usize;
-    let mut echo_free_pages = 0usize;
-    let mut repetition_free_pages = 0usize;
-    let mut glossary_hits = 0usize;
-    let mut glossary_total = 0usize;
+    let mut total = SceneStats::default();
 
     for scene in scenes {
-        let mut history: Vec<Page> = Vec::new();
-        let mut prev_source: Option<Vec<(String, String)>> = None;
-        let mut prev_translation: Option<Vec<(String, String)>> = None;
-
-        for (idx, page) in scene.pages.iter().enumerate() {
-            let page_num = idx + 1;
-            let (source, reference) = match style {
-                PromptStyle::Lilyzono => {
-                    let keys = lilyzono_keys(page.ja.len());
-                    (remap_keys(&page.ja, &keys)?, remap_keys(&page.vi, &keys)?)
-                }
-                PromptStyle::Koharu => (page.ja.clone(), page.vi.clone()),
-            };
-            balloons += reference.len();
-
-            let messages = prompt_for(
-                &page.ja,
-                &history,
-                style,
-                &scene.guide,
-                &scene.glossary,
-                &page.sfx_keys,
-                &page.panels,
-                None,
-                HISTORY_CHARS_LILYZONO,
-            );
-            let raw = generate(&messages)?;
-            let check = validate_translation(
-                &raw,
-                &source,
-                prev_source.as_deref(),
-                prev_translation.as_deref(),
-                &scene.glossary,
-                true,
-            );
-
-            if check.kana_free {
-                kana_free_pages += 1;
-            }
-            if check.cjk_free {
-                cjk_free_pages += 1;
-            }
-            if check.echo_free {
-                echo_free_pages += 1;
-            }
-            if check.repetition_free {
-                repetition_free_pages += 1;
-            }
-            if check.ok {
-                strict_pass_pages += 1;
-            }
-            glossary_hits += check.glossary_hits;
-            glossary_total += check.glossary_total;
-
-            let pred_json = if let Some(ref pred) = check.parsed {
-                valid_pages += 1;
-                covered_balloons += pred.len();
-                let ref_map = map_entries_to_map(&reference);
-                exact += pred
-                    .iter()
-                    .filter(|(k, v)| ref_map.get(k.as_str()).is_some_and(|&r| v.trim() == r))
-                    .count();
-
-                let k_keys = koharu_keys(page.ja.len());
-                let pred_k = remap_keys(pred, &k_keys)?;
-                history.push(Page::new(page.ja.clone(), pred_k));
-                prev_source = Some(source.clone());
-                prev_translation = Some(pred.clone());
-                Some(pairs_to_json_value(pred))
-            } else {
-                None
-            };
-
-            let status = if check.ok {
+        let (page_results, stats) = evaluate_single_scene(scene, style, &mut generate)?;
+        for r in &page_results {
+            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free {
                 "valid"
-            } else if pred_json.is_some() {
+            } else if r.prediction.is_some() {
                 "json-ok/issues"
             } else {
                 "invalid"
             };
-            println!("[{}] {}/{}: {}", style.as_str(), scene.id, page_num, status);
-
-            results.push(PageEvalResult {
-                scene: scene.id.clone(),
-                page: page_num,
-                style: style.as_str().to_owned(),
-                reference: pairs_to_json_value(&reference),
-                prediction: pred_json.clone(),
-                strict_ok: check.ok,
-                errors: check.errors,
-                warnings: check.warnings,
-                raw_if_invalid: if pred_json.is_none() { Some(raw) } else { None },
-            });
+            println!("[{}] {}/{}: {}", style.as_str(), r.scene, r.page, status);
         }
+        total.accumulate(&stats);
+        results.extend(page_results);
     }
 
     Ok(EvalReport {
         style: style.as_str().to_owned(),
-        valid_pages,
-        strict_pass_pages,
+        valid_pages: total.valid_pages,
+        strict_pass_pages: total.strict_pass_pages,
         pages: results.len(),
-        balloons,
-        covered_balloons,
-        exact_reference_matches: exact,
-        kana_free_pages,
-        cjk_free_pages,
-        echo_free_pages,
-        repetition_free_pages,
-        glossary_hits,
-        glossary_total,
+        balloons: total.balloons,
+        covered_balloons: total.covered_balloons,
+        exact_reference_matches: total.exact,
+        kana_free_pages: total.kana_free_pages,
+        cjk_free_pages: total.cjk_free_pages,
+        echo_free_pages: total.echo_free_pages,
+        repetition_free_pages: total.repetition_free_pages,
+        romaji_sfx_free_pages: total.romaji_sfx_free_pages,
+        translationese_free_pages: total.translationese_free_pages,
+        concise_pages: total.concise_pages,
+        glossary_hits: total.glossary_hits,
+        glossary_total: total.glossary_total,
+        cue_hits: total.cue_hits,
+        cue_total: total.cue_total,
+        results,
+    })
+}
+
+pub fn evaluate_scenes_concurrent<F>(
+    scenes: &[Scene],
+    style: PromptStyle,
+    concurrency: usize,
+    generate: &F,
+) -> Result<EvalReport>
+where
+    F: Fn(&[Message]) -> Result<String> + Sync,
+{
+    if concurrency <= 1 || scenes.len() <= 1 {
+        return evaluate_scenes(scenes, style, |msgs| generate(msgs));
+    }
+
+    let workers = concurrency.min(scenes.len());
+    let next_idx = AtomicUsize::new(0);
+    let mut slots: Vec<Option<Result<(Vec<PageEvalResult>, SceneStats)>>> =
+        (0..scenes.len()).map(|_| None).collect();
+    let slots_mutex = std::sync::Mutex::new(&mut slots);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= scenes.len() {
+                    break;
+                }
+                let res = evaluate_single_scene(&scenes[idx], style, |msgs| generate(msgs));
+                let mut guard = slots_mutex.lock().unwrap();
+                guard[idx] = Some(res);
+            });
+        }
+    });
+
+    let mut results = Vec::new();
+    let mut total = SceneStats::default();
+    for slot in slots {
+        let (page_results, stats) = slot.expect("every scene slot populated")?;
+        for r in &page_results {
+            let status = if r.strict_ok && r.romaji_sfx_free && r.translationese_free {
+                "valid"
+            } else if r.prediction.is_some() {
+                "json-ok/issues"
+            } else {
+                "invalid"
+            };
+            println!("[{}] {}/{}: {}", style.as_str(), r.scene, r.page, status);
+        }
+        total.accumulate(&stats);
+        results.extend(page_results);
+    }
+
+    Ok(EvalReport {
+        style: style.as_str().to_owned(),
+        valid_pages: total.valid_pages,
+        strict_pass_pages: total.strict_pass_pages,
+        pages: results.len(),
+        balloons: total.balloons,
+        covered_balloons: total.covered_balloons,
+        exact_reference_matches: total.exact,
+        kana_free_pages: total.kana_free_pages,
+        cjk_free_pages: total.cjk_free_pages,
+        echo_free_pages: total.echo_free_pages,
+        repetition_free_pages: total.repetition_free_pages,
+        romaji_sfx_free_pages: total.romaji_sfx_free_pages,
+        translationese_free_pages: total.translationese_free_pages,
+        concise_pages: total.concise_pages,
+        glossary_hits: total.glossary_hits,
+        glossary_total: total.glossary_total,
+        cue_hits: total.cue_hits,
+        cue_total: total.cue_total,
         results,
     })
 }
@@ -258,8 +415,8 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
         String::new(),
         format!("- Model: `{model}`"),
         String::new(),
-        "| Style | Valid JSON Pages | Strict Pass Pages | Covered Balloons | Kana-Free | CJK-Free | Echo-Free | Glossary Hits |".to_owned(),
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
+        "| Style | Valid JSON | Strict Pass | Balloons | Kana-Free | CJK-Free | Echo-Free | Romaji-Free | No-MT-Calque | Glossary | VI-Cues |".to_owned(),
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
     ];
     for item in reports {
         let glossary = if item.glossary_total > 0 {
@@ -267,8 +424,13 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
         } else {
             "n/a".to_owned()
         };
+        let cues = if item.cue_total > 0 {
+            format!("{}/{}", item.cue_hits, item.cue_total)
+        } else {
+            "n/a".to_owned()
+        };
         lines.push(format!(
-            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} |",
+            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} | {} |",
             item.style,
             item.valid_pages,
             item.pages,
@@ -282,7 +444,12 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
             item.pages,
             item.echo_free_pages,
             item.pages,
+            item.romaji_sfx_free_pages,
+            item.pages,
+            item.translationese_free_pages,
+            item.pages,
             glossary,
+            cues,
         ));
     }
     lines.push(String::new());

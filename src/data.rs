@@ -5,13 +5,27 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize};
 
 pub const BASE_MODEL: &str = "tencent/Hy-MT3-7B";
 pub const BASE_REVISION: &str = "769b1a2c00af445807aa1b623a43f21549b9feae";
 pub const BASE_MODEL_1_8B: &str = "tencent/Hy-MT3-1.8B";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageChecks {
+    #[serde(default)]
+    pub must_contain_any: Vec<Vec<String>>,
+    #[serde(default)]
+    pub must_not_contain: Vec<String>,
+}
+
+impl PageChecks {
+    pub fn is_empty(&self) -> bool {
+        self.must_contain_any.is_empty() && self.must_not_contain.is_empty()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
@@ -19,6 +33,7 @@ pub struct Page {
     pub vi: Vec<(String, String)>,
     pub sfx_keys: Vec<String>,
     pub panels: Vec<Vec<String>>,
+    pub checks: PageChecks,
 }
 
 impl Page {
@@ -28,6 +43,7 @@ impl Page {
             vi,
             sfx_keys: Vec::new(),
             panels: Vec::new(),
+            checks: PageChecks::default(),
         }
     }
 }
@@ -49,6 +65,31 @@ impl Scene {
             glossary: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SfxEntry {
+    pub ja: String,
+    pub vi: String,
+    pub category: String,
+    pub nuance: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SfxLexicon {
+    pub version: u32,
+    pub description: String,
+    pub romaji_blacklist: Vec<String>,
+    pub entries: Vec<SfxEntry>,
+}
+
+pub fn load_sfx_lexicon(path: &Path) -> Result<SfxLexicon> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read SFX lexicon {}", path.display()))?;
+    let lex: SfxLexicon = serde_json::from_str(&text)
+        .with_context(|| format!("Invalid SFX lexicon JSON in {}", path.display()))?;
+    ensure!(!lex.entries.is_empty(), "SFX lexicon entries cannot be empty");
+    Ok(lex)
 }
 
 pub fn koharu_keys(count: usize) -> Vec<String> {
@@ -76,18 +117,24 @@ pub fn remap_keys(entries: &[(String, String)], target_keys: &[String]) -> Resul
         .collect())
 }
 
-pub fn json_object(entries: &[(String, String)]) -> String {
-    struct OrderedPairs<'a>(&'a [(String, String)]);
-    impl Serialize for OrderedPairs<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-            let mut map = serializer.serialize_map(Some(self.0.len()))?;
-            for (k, v) in self.0 {
-                map.serialize_entry(k, v)?;
-            }
-            map.end()
+struct OrderedPairs<'a>(&'a [(String, String)]);
+
+impl Serialize for OrderedPairs<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in self.0 {
+            map.serialize_entry(k, v)?;
         }
+        map.end()
     }
+}
+
+pub fn json_object(entries: &[(String, String)]) -> String {
     serde_json::to_string(&OrderedPairs(entries)).expect("in-memory serialization cannot fail")
+}
+
+pub fn koharu_json_pretty(entries: &[(String, String)]) -> String {
+    serde_json::to_string_pretty(&OrderedPairs(entries)).expect("in-memory serialization cannot fail")
 }
 
 struct UniqueObjectVisitor;
@@ -231,6 +278,7 @@ pub fn aligned_page(
         vi: keys.into_iter().zip(vi.iter().cloned()).collect(),
         sfx_keys,
         panels: panel_groups,
+        checks: PageChecks::default(),
     })
 }
 
@@ -333,7 +381,12 @@ pub fn read_scenes(path: &Path) -> Result<Vec<Scene>> {
                     Some(groups)
                 }
             };
-            pages.push(aligned_page(&ja, &vi, sfx.as_deref(), panels.as_deref())?);
+            let mut page = aligned_page(&ja, &vi, sfx.as_deref(), panels.as_deref())?;
+            if let Some(checks_val) = page_obj.get("checks") {
+                page.checks = serde_json::from_value(checks_val.clone())
+                    .with_context(|| format!("{}:{}: invalid `checks`", path.display(), line_idx + 1))?;
+            }
+            pages.push(page);
         }
 
         scenes.push(Scene {

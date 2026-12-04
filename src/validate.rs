@@ -1,6 +1,50 @@
 use serde::Serialize;
 
-use crate::data::{map_entries_to_map, parse_unique_json_object};
+use crate::data::{PageChecks, map_entries_to_map, parse_unique_json_object};
+
+const ROMAJI_SFX_TOKENS: &[&str] = &[
+    "ko-on",
+    "goon",
+    "doki",
+    "doki-doki",
+    "dokidoki",
+    "gatan",
+    "shiiin",
+    "shiin",
+    "baki",
+    "zaza",
+    "zaaa",
+    "pachin",
+    "gogo",
+    "gogogo",
+    "kachi",
+    "kachiri",
+    "chirin",
+    "fuwa",
+    "saku",
+    "pota",
+    "kotsu",
+    "pasha",
+    "shuta",
+    "kyu",
+    "shupa",
+    "gii",
+    "gyooo",
+    "pishii",
+    "pishi",
+    "zukyun",
+    "bishi",
+    "zashu",
+    "dosa",
+];
+
+const MT_CALQUE_PHRASES: &[&str] = &[
+    "bạn có ổn không",
+    "đừng lo lắng, bạn",
+    "không có vấn đề gì đâu bạn",
+    "tôi hiểu rồi, bạn",
+    "bạn của tôi ơi",
+];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ValidationResult {
@@ -14,8 +58,13 @@ pub struct ValidationResult {
     pub cjk_free: bool,
     pub echo_free: bool,
     pub repetition_free: bool,
+    pub romaji_sfx_free: bool,
+    pub translationese_free: bool,
+    pub conciseness_ok: bool,
     pub glossary_hits: usize,
     pub glossary_total: usize,
+    pub cue_hits: usize,
+    pub cue_total: usize,
 }
 
 pub fn is_kana(c: char) -> bool {
@@ -38,6 +87,69 @@ pub fn is_cjk_han(c: char) -> bool {
 
 pub fn has_cjk_han(text: &str) -> bool {
     text.chars().any(is_cjk_han)
+}
+
+pub fn is_short_kana_sfx(ja: &str) -> bool {
+    let trimmed = ja.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > 12 {
+        return false;
+    }
+    let mut kana_count = 0usize;
+    for ch in trimmed.chars() {
+        if is_kana(ch) || ch == 'ー' {
+            kana_count += 1;
+        } else if ch.is_whitespace() || matches!(ch, '！' | '!' | '？' | '?' | '…' | '・' | '、' | '。' | 'っ' | 'ッ') {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    kana_count >= 2
+}
+
+pub fn detect_romaji_sfx(vi: &str) -> Option<&'static str> {
+    let tokens: Vec<String> = vi
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .collect();
+    for &bad in ROMAJI_SFX_TOKENS {
+        if tokens.iter().any(|tok| tok == bad) {
+            return Some(bad);
+        }
+    }
+    None
+}
+
+pub fn detect_translationese<'a>(vi: &str, glossary: &[(String, String)]) -> Option<&'a str> {
+    let lower = vi.to_lowercase();
+    for &calque in MT_CALQUE_PHRASES {
+        if lower.contains(calque) {
+            return Some(calque);
+        }
+    }
+
+    // Check for unaccented Vietnamese sentence leaks (4+ alphabetic words, all ASCII, no glossary match).
+    let words: Vec<&str> = vi
+        .split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_alphabetic()))
+        .collect();
+    if words.len() >= 4 && vi.is_ascii() {
+        let mentions_glossary = glossary
+            .iter()
+            .any(|(_, target)| !target.is_empty() && lower.contains(&target.to_lowercase()));
+        if !mentions_glossary {
+            return Some("unaccented_ascii_sentence");
+        }
+    }
+    None
+}
+
+pub fn is_bloated_balloon(ja: &str, vi: &str) -> bool {
+    let vi_len = vi.chars().count();
+    let ja_len = ja.chars().count().max(1);
+    vi_len > 75 && (vi_len as f64) > (ja_len as f64) * 4.5
 }
 
 pub fn has_repetition_loop(text: &str) -> bool {
@@ -97,6 +209,29 @@ pub fn validate_translation(
     glossary: &[(String, String)],
     allow_fences: bool,
 ) -> ValidationResult {
+    validate_translation_with_checks(
+        raw,
+        source,
+        previous_source,
+        previous_translation,
+        glossary,
+        None,
+        allow_fences,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_translation_with_checks(
+    raw: &str,
+    source: &[(String, String)],
+    previous_source: Option<&[(String, String)]>,
+    previous_translation: Option<&[(String, String)]>,
+    glossary: &[(String, String)],
+    checks: Option<&PageChecks>,
+    allow_fences: bool,
+    strict_vi: bool,
+) -> ValidationResult {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -148,11 +283,16 @@ pub fn validate_translation(
     let mut cjk_free = true;
     let mut repetition_free = true;
     let mut echo_free = true;
+    let mut romaji_sfx_free = true;
+    let mut translationese_free = true;
+    let mut conciseness_ok = true;
     let mut glossary_hits = 0usize;
     let mut glossary_total = 0usize;
+    let mut cue_hits = 0usize;
+    let mut cue_total = 0usize;
 
     if let Some(ref tr_entries) = parsed {
-        for (key, value) in tr_entries {
+        for ((key, ja_text), (_, value)) in source.iter().zip(tr_entries.iter()) {
             if has_kana(value) {
                 kana_free = false;
                 errors.push(format!("kana_leakage: {key}"));
@@ -164,6 +304,35 @@ pub fn validate_translation(
             if has_repetition_loop(value) {
                 repetition_free = false;
                 errors.push(format!("repetition_loop: {key}"));
+            }
+            if is_short_kana_sfx(ja_text)
+                && let Some(token) = detect_romaji_sfx(value)
+            {
+                romaji_sfx_free = false;
+                let msg = format!("romaji_sfx: {key} ({token})");
+                if strict_vi {
+                    errors.push(msg);
+                } else {
+                    warnings.push(msg);
+                }
+            }
+            if let Some(calque) = detect_translationese(value, glossary) {
+                translationese_free = false;
+                let msg = format!("translationese: {key} ({calque})");
+                if strict_vi {
+                    errors.push(msg);
+                } else {
+                    warnings.push(msg);
+                }
+            }
+            if is_bloated_balloon(ja_text, value) {
+                conciseness_ok = false;
+                let msg = format!("bloated_balloon: {key}");
+                if strict_vi {
+                    errors.push(msg);
+                } else {
+                    warnings.push(msg);
+                }
             }
         }
 
@@ -201,6 +370,50 @@ pub fn validate_translation(
                 }
             }
         }
+
+        if let Some(page_checks) = checks
+            && !page_checks.is_empty()
+        {
+            let joined_lower = tr_entries
+                .iter()
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+
+            for group in &page_checks.must_contain_any {
+                if group.is_empty() {
+                    continue;
+                }
+                cue_total += 1;
+                if group.iter().any(|opt| joined_lower.contains(&opt.to_lowercase())) {
+                    cue_hits += 1;
+                } else {
+                    let msg = format!("cue_miss: expected one of {group:?}");
+                    if strict_vi {
+                        errors.push(msg);
+                    } else {
+                        warnings.push(msg);
+                    }
+                }
+            }
+            for forbidden in &page_checks.must_not_contain {
+                if forbidden.is_empty() {
+                    continue;
+                }
+                cue_total += 1;
+                if !joined_lower.contains(&forbidden.to_lowercase()) {
+                    cue_hits += 1;
+                } else {
+                    let msg = format!("forbidden_term_hit: {forbidden}");
+                    if strict_vi {
+                        errors.push(msg);
+                    } else {
+                        warnings.push(msg);
+                    }
+                }
+            }
+        }
     }
 
     let ok = parsed.is_some() && errors.is_empty();
@@ -215,7 +428,12 @@ pub fn validate_translation(
         cjk_free,
         echo_free,
         repetition_free,
+        romaji_sfx_free,
+        translationese_free,
+        conciseness_ok,
         glossary_hits,
         glossary_total,
+        cue_hits,
+        cue_total,
     }
 }

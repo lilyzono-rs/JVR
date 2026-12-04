@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::{Page, json_object, lilyzono_keys, remap_keys};
+use crate::data::{Page, json_object, koharu_json_pretty, lilyzono_keys, remap_keys};
 
 pub const SYSTEM_KOHARU: &str = "Translate the manga text in each message into Vietnamese. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation. Use earlier pages for names, terms, tone, and forms of address. Keep the dialogue concise and preserve uncertainty.";
 pub const HISTORY_PAGES_KOHARU: usize = 2;
@@ -130,6 +130,27 @@ pub fn system_for(
     }
 }
 
+pub fn teacher_system_for_distill(base_system: &str, sfx_hints: &[(String, String)]) -> String {
+    let mut parts = vec![
+        base_system.to_owned(),
+        "[Vietnamese Localization Guidelines]\n\
+         - Use natural spoken Vietnamese pronouns matched to relationship & age (tớ–cậu, tao–mày, em–anh/chị, con–mẹ/bố, thần–bệ hạ, ta–ngươi, tại hạ–các hạ); omit pronouns neutrally when unknown.\n\
+         - Resolve omitted Japanese subjects (そっち/こっち) from earlier pages cleanly instead of literal 'bên đó'.\n\
+         - Localize Japanese idioms and sentence-final particles (よ/ね/ぞ/じゃん/もん -> nhé/đấy/chứ/kìa/ấy chứ) naturally.\n\
+         - NEVER transliterate Japanese SFX into romaji (e.g. never 'Ko-on', 'Doki', 'Gatan', 'Shiin'); localize into crisp Vietnamese comic SFX (BOONG, THÌNH THỊCH, CỘP, IM PHĂNG PHẮC).\n\
+         - Avoid stiff machine-translation calques ('bạn có ổn không', 'bạn của tôi') and keep every balloon concise."
+            .to_owned(),
+    ];
+    if !sfx_hints.is_empty() {
+        let hints: Vec<String> = sfx_hints
+            .iter()
+            .map(|(ja, vi)| format!("{ja} -> {vi}"))
+            .collect();
+        parts.push(format!("[SFX Lexicon Hints]\n{}", hints.join("\n")));
+    }
+    parts.join("\n\n")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn prompt_for(
     source: &[(String, String)],
@@ -142,19 +163,53 @@ pub fn prompt_for(
     history_pages: Option<usize>,
     history_chars: usize,
 ) -> Vec<Message> {
+    prompt_for_with_format(
+        source,
+        history,
+        style,
+        guide,
+        glossary,
+        sfx_keys,
+        panels,
+        history_pages,
+        history_chars,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_for_with_format(
+    source: &[(String, String)],
+    history: &[Page],
+    style: PromptStyle,
+    guide: &str,
+    glossary: &[(String, String)],
+    sfx_keys: &[String],
+    panels: &[Vec<String>],
+    history_pages: Option<usize>,
+    history_chars: usize,
+    koharu_pretty: bool,
+) -> Vec<Message> {
     match style {
         PromptStyle::Koharu => {
+            let fmt = |entries: &[(String, String)]| {
+                if koharu_pretty {
+                    koharu_json_pretty(entries)
+                } else {
+                    json_object(entries)
+                }
+            };
             let limit = history_pages.unwrap_or(HISTORY_PAGES_KOHARU);
             let system = system_for(PromptStyle::Koharu, guide, glossary, &[], &[]);
             let mut messages = vec![Message::system(system)];
             if limit > 0 {
                 let start = history.len().saturating_sub(limit);
                 for prev in &history[start..] {
-                    messages.push(Message::user(json_object(&prev.ja)));
-                    messages.push(Message::assistant(json_object(&prev.vi)));
+                    messages.push(Message::user(fmt(&prev.ja)));
+                    messages.push(Message::assistant(fmt(&prev.vi)));
                 }
             }
-            messages.push(Message::user(json_object(source)));
+            messages.push(Message::user(fmt(source)));
             messages
         }
         PromptStyle::Lilyzono => {

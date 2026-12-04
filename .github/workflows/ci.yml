@@ -14,8 +14,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust unit and integration tests
         run: cargo test --locked --all-targets || cargo test
-      - name: Validate corpora with Rust CLI
-        run: cargo run -- stats --all
+      - name: Validate all corpora and export SFT smoke test
+        run: |
+          cargo run -- stats --all
+          cargo run -- export-sft --all --style mixed --output /tmp/sft_train.jsonl
       - name: CLI smoke checks
         run: |
           cargo run -- eval --help

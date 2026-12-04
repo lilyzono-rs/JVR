@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import random
 import sys
@@ -149,6 +150,33 @@ def chat_ids(tokenizer, messages):
     )
 
 
+def _encode_turn(tokenizer, messages, max_length, label):
+    if len(messages) < 2 or messages[-1]["role"] != "assistant":
+        raise ValueError(f"{label}: expected final message to be assistant")
+    source = chat_ids(tokenizer, messages[:-1])
+    full = chat_ids(tokenizer, messages)
+    if len(full) > max_length:
+        raise ValueError(f"{label} has {len(full)} tokens, over {max_length}")
+    if full[:len(source)] != source or len(full) <= len(source):
+        raise ValueError(f"Tokenizer did not preserve the assistant boundary for {label}")
+    return full, len(source)
+
+
+def sft_examples_from_jsonl(tokenizer, path, max_length):
+    """Load pre-rendered ChatML SFT turns exported by `manga-ja-vi export-sft`."""
+    samples = []
+    with Path(path).open(encoding="utf-8-sig") as handle:
+        for line_num, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            label = record.get("id", f"{path}:{line_num}")
+            samples.append(_encode_turn(tokenizer, record["messages"], max_length, label))
+    if not samples:
+        raise ValueError(f"No SFT turns in {path}")
+    return samples
+
+
 def training_examples(tokenizer, scenes, max_length, *, style="koharu"):
     styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
     samples = []
@@ -169,20 +197,40 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu"):
                     if current_style == "lilyzono"
                     else page.vi
                 )
-                source = chat_ids(tokenizer, prompt)
-                full = chat_ids(tokenizer, prompt + [
-                    {"role": "assistant", "content": json_object(target_vi)}
-                ])
-                if len(full) > max_length:
-                    raise ValueError(
-                        f"{scene.id}/{index + 1} [{current_style}] has {len(full)} tokens, over {max_length}"
-                    )
-                if full[:len(source)] != source or len(full) <= len(source):
-                    raise ValueError(
-                        f"Tokenizer did not preserve the assistant boundary for {scene.id}/{index + 1}"
-                    )
-                samples.append((full, len(source)))
+                messages = prompt + [{"role": "assistant", "content": json_object(target_vi)}]
+                samples.append(
+                    _encode_turn(tokenizer, messages, max_length, f"{scene.id}/{index + 1} [{current_style}]")
+                )
     return samples
+
+
+def _lr_multiplier(step, total_steps, schedule, warmup_ratio):
+    if schedule == "constant" or total_steps <= 1:
+        return 1.0
+    warmup_steps = min(total_steps - 1, int(total_steps * warmup_ratio))
+    if warmup_steps > 0 and step < warmup_steps:
+        return float(step + 1) / float(warmup_steps)
+    progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+    return max(0.1, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
+@torch.inference_mode()
+def compute_eval_loss(model, eval_samples):
+    if not eval_samples:
+        return None
+    was_training = model.training
+    model.eval()
+    losses = []
+    for tokens, prompt_length in eval_samples:
+        inputs = torch.tensor([tokens], device="cuda")
+        labels = inputs.clone()
+        labels[:, :prompt_length] = -100
+        loss = model(input_ids=inputs, labels=labels, use_cache=False).loss
+        if torch.isfinite(loss):
+            losses.append(loss.item())
+    if was_training:
+        model.train()
+    return (sum(losses) / len(losses)) if losses else None
 
 
 def train_adapter(
@@ -194,11 +242,17 @@ def train_adapter(
     *,
     lora_r=8,
     lora_alpha=16,
+    lora_dropout=0.05,
     target_modules=None,
     grad_accum=1,
     save_every=0,
+    eval_every=0,
+    eval_samples=None,
     output_dir=None,
     resume_adapter=None,
+    lr_schedule="cosine",
+    warmup_ratio=0.1,
+    weight_decay=0.01,
 ):
     base.config.use_cache = False
     base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -212,6 +266,7 @@ def train_adapter(
             LoraConfig(
                 r=lora_r,
                 lora_alpha=lora_alpha,
+                lora_dropout=lora_dropout,
                 target_modules=target_modules or ["q_proj", "v_proj"],
                 task_type="CAUSAL_LM",
             ),
@@ -220,10 +275,16 @@ def train_adapter(
     if not trainable:
         raise RuntimeError("No LoRA weights were attached")
     model.print_trainable_parameters()
-    optimizer = torch.optim.AdamW(trainable, lr=learning_rate)
+    optimizer = torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=weight_decay)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lr_lambda=lambda step: _lr_multiplier(step, steps, lr_schedule, warmup_ratio),
+    )
     order = list(range(len(samples)))
     randomizer = random.Random(seed)
     losses = []
+    eval_history = []
+    best_eval_loss = float("inf")
     model.train()
 
     optimizer.zero_grad(set_to_none=True)
@@ -244,15 +305,25 @@ def train_adapter(
             step_loss += loss.item()
         torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0, error_if_nonfinite=True)
         optimizer.step()
+        scheduler.step()
         optimizer.zero_grad(set_to_none=True)
         losses.append(step_loss)
-        print(f"step {step + 1}/{steps}: loss {losses[-1]:.4f}", flush=True)
+        current_lr = scheduler.get_last_lr()[0]
+        print(f"step {step + 1}/{steps}: loss {losses[-1]:.4f} lr {current_lr:.2e}", flush=True)
         if save_every > 0 and output_dir is not None and (step + 1) % save_every == 0 and (step + 1) < steps:
             ckpt_dir = Path(output_dir) / f"checkpoint-{step + 1}"
             model.save_pretrained(ckpt_dir, safe_serialization=True)
+        if eval_every > 0 and eval_samples and (step + 1) % eval_every == 0:
+            ev_loss = compute_eval_loss(model, eval_samples)
+            if ev_loss is not None:
+                eval_history.append({"step": step + 1, "eval_loss": ev_loss})
+                print(f"eval @ step {step + 1}: loss {ev_loss:.4f}", flush=True)
+                if output_dir is not None and ev_loss < best_eval_loss:
+                    best_eval_loss = ev_loss
+                    model.save_pretrained(Path(output_dir) / "adapter-best", safe_serialization=True)
 
     model.gradient_checkpointing_disable()
-    return model, losses
+    return model, losses, eval_history
 
 
 def generator(model, tokenizer, max_new_tokens=192):
@@ -282,19 +353,26 @@ def main():
     parser.add_argument("--model-dir", type=Path, help="Local copy of the pinned Hugging Face checkpoint")
     parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B or tencent/Hy-MT3-1.8B)")
     parser.add_argument("--base-revision", default=BASE_REVISION, help="Model git revision or branch")
+    parser.add_argument("--sft-train", type=Path, default=None, help="Pre-rendered ChatML SFT JSONL from `manga-ja-vi export-sft`")
     parser.add_argument("--train-file", action="append", type=Path, help="Training scene JSONL (repeatable)")
     parser.add_argument("--eval-file", action="append", type=Path, help="Evaluation scene JSONL (repeatable)")
     parser.add_argument("--style", choices=("koharu", "lilyzono", "mixed"), default="koharu")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=30)
+    parser.add_argument("--epochs", type=float, default=None, help="Optional epoch count (overrides --steps)")
     parser.add_argument("--max-length", type=int, default=768)
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--learning-rate", type=float, default=5e-5)
+    parser.add_argument("--lr-schedule", choices=("cosine", "constant"), default="cosine")
+    parser.add_argument("--warmup-ratio", type=float, default=0.1)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--lora-r", type=int, default=8)
     parser.add_argument("--lora-alpha", type=int, default=16)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--target-modules", default="q_proj,v_proj")
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=0)
+    parser.add_argument("--eval-every", type=int, default=0)
     parser.add_argument("--resume-adapter", type=Path, default=None)
     parser.add_argument("--skip-base-eval", action="store_true")
     parser.add_argument("--seed", type=int, default=4126)
@@ -302,6 +380,8 @@ def main():
     args = parser.parse_args()
     if args.steps < 1 or args.max_length < 1 or args.learning_rate <= 0 or args.grad_accum < 1:
         parser.error("Steps, max length, grad_accum, and learning rate must be positive")
+    if args.epochs is not None and args.epochs <= 0:
+        parser.error("Epochs must be positive")
     if not torch.cuda.is_available():
         parser.error("This pilot requires a CUDA GPU")
 
@@ -323,6 +403,7 @@ def main():
         "base_revision": args.base_revision,
         "quantization": "NF4",
         "style": args.style,
+        "sft_train": str(args.sft_train) if args.sft_train else None,
     }
     if args.adapter is not None:
         model = PeftModel.from_pretrained(base, args.adapter)
@@ -332,25 +413,46 @@ def main():
         })
         return
 
-    samples = training_examples(tokenizer, train, args.max_length, style=args.style)
+    if args.sft_train is not None:
+        samples = sft_examples_from_jsonl(tokenizer, args.sft_train, args.max_length)
+    else:
+        samples = training_examples(tokenizer, train, args.max_length, style=args.style)
+
+    total_steps = (
+        max(1, math.ceil(args.epochs * len(samples) / args.grad_accum))
+        if args.epochs is not None
+        else args.steps
+    )
+    eval_samples = (
+        training_examples(tokenizer, heldout, args.max_length, style=eval_style)
+        if args.eval_every > 0
+        else None
+    )
+
     if not args.skip_base_eval:
         write_report(args.output / "base-eval.json", {
             **provenance,
             **evaluate(heldout, generator(base, tokenizer, max_new_tokens=args.max_new_tokens), style=eval_style),
         })
-    model, losses = train_adapter(
+    model, losses, eval_history = train_adapter(
         base,
         samples,
-        args.steps,
+        total_steps,
         args.seed,
         args.learning_rate,
         lora_r=args.lora_r,
         lora_alpha=args.lora_alpha,
+        lora_dropout=args.lora_dropout,
         target_modules=target_modules,
         grad_accum=args.grad_accum,
         save_every=args.save_every,
+        eval_every=args.eval_every,
+        eval_samples=eval_samples,
         output_dir=args.output,
         resume_adapter=args.resume_adapter,
+        lr_schedule=args.lr_schedule,
+        warmup_ratio=args.warmup_ratio,
+        weight_decay=args.weight_decay,
     )
     config = model.peft_config["default"]
     config.base_model_name_or_path = args.base_model
@@ -359,15 +461,20 @@ def main():
     write_report(args.output / "training.json", {
         **provenance,
         "samples": len(samples),
-        "steps": args.steps,
+        "steps": total_steps,
         "seed": args.seed,
         "max_length": args.max_length,
         "learning_rate": args.learning_rate,
+        "lr_schedule": args.lr_schedule,
+        "warmup_ratio": args.warmup_ratio,
+        "weight_decay": args.weight_decay,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
+        "lora_dropout": args.lora_dropout,
         "target_modules": target_modules,
         "grad_accum": args.grad_accum,
         "loss_per_step": losses,
+        "eval_loss_history": eval_history,
         "peak_allocated_gib": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
     })
     write_report(args.output / "adapter-eval.json", {
