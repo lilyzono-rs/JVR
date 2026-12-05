@@ -1,4 +1,4 @@
-"""Run a 4-bit LoRA pilot or full dual-format SFT on Hy-MT3 (7B / 1.8B)."""
+"""Run a 4-bit LoRA pilot or full dual-format SFT on Hy-MT3 / Qwen3-4B (JVR)."""
 
 import argparse
 import json
@@ -10,31 +10,34 @@ import sys
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, GenerationConfig
-from transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1ForCausalLM
 
 from manga_data import (
     BASE_MODEL,
     BASE_MODEL_1_8B,
+    BASE_MODEL_4B,
     BASE_REVISION,
     Page,
     ROOT,
+    format_ja_pronoun_cues,
     json_object,
     lilyzono_keys,
     prompt_for,
     read_corpus,
     remap_keys,
+    summarize_pronoun_lock,
     training_corpus,
     validate_translation,
 )
 
 
-def evaluate(scenes, generate, *, style="koharu"):
+def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
     """Evaluate held-out scenes with the given generation function."""
     results = []
     exact = 0
     covered = 0
     for scene in scenes:
         history = []
+        prev_vi_pages = []
         prev_src = None
         prev_tr = None
         for index, page in enumerate(scene.pages, start=1):
@@ -46,17 +49,25 @@ def evaluate(scenes, generate, *, style="koharu"):
                 source = page.ja
                 reference = page.vi
 
-            raw = generate(
-                prompt_for(
-                    page.ja,
-                    history,
-                    style=style,
-                    guide=scene.guide,
-                    glossary=scene.glossary,
-                    sfx_keys=page.sfx_keys,
-                    panels=page.panels,
-                )
+            msgs = prompt_for(
+                page.ja,
+                history,
+                style=style,
+                guide=scene.guide,
+                glossary=scene.glossary,
+                sfx_keys=page.sfx_keys,
+                panels=page.panels,
             )
+            if lock_pronouns:
+                if prev_vi_pages:
+                    lock_hint = summarize_pronoun_lock(prev_vi_pages)
+                    if lock_hint:
+                        msgs[0]["content"] += "\n\n" + lock_hint
+                cues = format_ja_pronoun_cues(list(page.ja.values()))
+                if cues:
+                    msgs[0]["content"] += "\n\n" + cues
+
+            raw = generate(msgs)
             check = validate_translation(
                 raw,
                 source,
@@ -67,6 +78,7 @@ def evaluate(scenes, generate, *, style="koharu"):
             predicted = check["parsed"]
             if predicted is not None:
                 history.append(Page(page.ja, remap_keys(predicted, list(page.ja.keys()))))
+                prev_vi_pages.append(list(predicted.values()))
                 prev_src = source
                 prev_tr = predicted
                 covered += len(predicted)
@@ -98,6 +110,8 @@ def write_report(path, report):
 
 def _model_cls_for(base_model):
     if base_model == BASE_MODEL or "hy-mt3" in base_model.lower():
+        from transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1ForCausalLM
+
         return HunYuanDenseV1ForCausalLM
     return AutoModelForCausalLM
 
@@ -125,6 +139,8 @@ def load_base(model_dir, base_model=BASE_MODEL, base_revision=BASE_REVISION):
         options = {"local_files_only": True}
 
     tokenizer = AutoTokenizer.from_pretrained(source, **options)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
     model_cls = _model_cls_for(base_model)
     model = model_cls.from_pretrained(
         None if weights else source,
@@ -193,11 +209,13 @@ def sft_examples_from_jsonl(tokenizer, path, max_length, auto_truncate=False):
     return samples
 
 
-def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_truncate=False):
+def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_truncate=False, lock_pronouns=False):
     styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
     samples = []
     for scene in scenes:
         for index, page in enumerate(scene.pages):
+            prev_vi = [list(p.vi.values()) for p in scene.pages[:index]]
+            ja_lines = list(page.ja.values())
             for current_style in styles:
                 prompt = prompt_for(
                     page.ja,
@@ -208,6 +226,14 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                     sfx_keys=page.sfx_keys,
                     panels=page.panels,
                 )
+                if lock_pronouns:
+                    if prev_vi:
+                        lock_hint = summarize_pronoun_lock(prev_vi)
+                        if lock_hint:
+                            prompt[0]["content"] += "\n\n" + lock_hint
+                    cues = format_ja_pronoun_cues(ja_lines)
+                    if cues:
+                        prompt[0]["content"] += "\n\n" + cues
                 target_vi = (
                     remap_keys(page.vi, lilyzono_keys(len(page.vi)))
                     if current_style == "lilyzono"
@@ -360,7 +386,7 @@ def train_adapter(
     return model, losses, eval_history
 
 
-def generator(model, tokenizer, max_new_tokens=192):
+def generator(model, tokenizer, max_new_tokens=192, repetition_penalty=1.15):
     model.eval()
 
     @torch.inference_mode()
@@ -374,6 +400,7 @@ def generator(model, tokenizer, max_new_tokens=192):
             temperature=None,
             top_p=None,
             top_k=None,
+            repetition_penalty=repetition_penalty,
             max_new_tokens=max_new_tokens,
             use_cache=True,
         )
@@ -382,11 +409,18 @@ def generator(model, tokenizer, max_new_tokens=192):
     return translate
 
 
+def _default_target_modules(base_model):
+    lower = base_model.lower()
+    if "qwen" in lower or "1.8b" in lower:
+        return "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
+    return "q_proj,v_proj"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", choices=("hymt3-7b", "hymt3-1.8b"), default=None, help="Shortcut preset for base model & revision")
+    parser.add_argument("--preset", choices=("hymt3-7b", "hymt3-1.8b", "qwen3-4b", "jvr-4b"), default=None, help="Shortcut preset for base model & revision")
     parser.add_argument("--model-dir", type=Path, help="Local copy of the pinned Hugging Face checkpoint")
-    parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B or tencent/Hy-MT3-1.8B)")
+    parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B, tencent/Hy-MT3-1.8B, or Qwen/Qwen3-4B-Instruct-2507)")
     parser.add_argument("--base-revision", default=BASE_REVISION, help="Model git revision or branch")
     parser.add_argument("--sft-train", type=Path, default=None, help="Pre-rendered ChatML SFT JSONL from `manga-ja-vi export-sft`")
     parser.add_argument("--train-file", action="append", type=Path, help="Training scene JSONL (repeatable)")
@@ -398,6 +432,8 @@ def main():
     parser.add_argument("--max-length", type=int, default=768)
     parser.add_argument("--auto-truncate-history", action="store_true", help="Drop oldest history pages if a turn exceeds --max-length")
     parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument("--repetition-penalty", type=float, default=1.15, help="Repetition penalty during eval generation (prevents loops)")
+    parser.add_argument("--lock-pronouns", action="store_true", help="Inject [Active Pronoun Lock] & [Japanese Pronoun & Address Cues]")
     parser.add_argument("--learning-rate", type=float, default=5e-5)
     parser.add_argument("--lr-schedule", choices=("cosine", "constant"), default="cosine")
     parser.add_argument("--warmup-ratio", type=float, default=0.1)
@@ -406,7 +442,7 @@ def main():
     parser.add_argument("--lora-r", type=int, default=8)
     parser.add_argument("--lora-alpha", type=int, default=16)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
-    parser.add_argument("--target-modules", default="q_proj,v_proj")
+    parser.add_argument("--target-modules", default="auto")
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument("--eval-every", type=int, default=0)
@@ -419,9 +455,15 @@ def main():
     if args.preset == "hymt3-1.8b":
         args.base_model = BASE_MODEL_1_8B
         args.base_revision = "main"
+    elif args.preset in ("qwen3-4b", "jvr-4b"):
+        args.base_model = BASE_MODEL_4B
+        args.base_revision = "main"
     elif args.preset == "hymt3-7b":
         args.base_model = BASE_MODEL
         args.base_revision = BASE_REVISION
+
+    if args.target_modules == "auto":
+        args.target_modules = _default_target_modules(args.base_model)
 
     if args.steps < 1 or args.max_length < 1 or args.learning_rate <= 0 or args.grad_accum < 1:
         parser.error("Steps, max length, grad_accum, and learning rate must be positive")
@@ -455,7 +497,17 @@ def main():
         model = PeftModel.from_pretrained(base, args.adapter)
         write_report(args.output / "adapter-eval.json", {
             **provenance,
-            **evaluate(heldout, generator(model, tokenizer, max_new_tokens=args.max_new_tokens), style=eval_style),
+            **evaluate(
+                heldout,
+                generator(
+                    model,
+                    tokenizer,
+                    max_new_tokens=args.max_new_tokens,
+                    repetition_penalty=args.repetition_penalty,
+                ),
+                style=eval_style,
+                lock_pronouns=args.lock_pronouns,
+            ),
         })
         return
 
@@ -465,7 +517,12 @@ def main():
         )
     else:
         samples = training_examples(
-            tokenizer, train, args.max_length, style=args.style, auto_truncate=args.auto_truncate_history
+            tokenizer,
+            train,
+            args.max_length,
+            style=args.style,
+            auto_truncate=args.auto_truncate_history,
+            lock_pronouns=args.lock_pronouns,
         )
 
     total_steps = (
@@ -475,7 +532,12 @@ def main():
     )
     eval_samples = (
         training_examples(
-            tokenizer, heldout, args.max_length, style=eval_style, auto_truncate=True
+            tokenizer,
+            heldout,
+            args.max_length,
+            style=eval_style,
+            auto_truncate=True,
+            lock_pronouns=args.lock_pronouns,
         )
         if args.eval_every > 0
         else None
@@ -484,7 +546,17 @@ def main():
     if not args.skip_base_eval:
         write_report(args.output / "base-eval.json", {
             **provenance,
-            **evaluate(heldout, generator(base, tokenizer, max_new_tokens=args.max_new_tokens), style=eval_style),
+            **evaluate(
+                heldout,
+                generator(
+                    base,
+                    tokenizer,
+                    max_new_tokens=args.max_new_tokens,
+                    repetition_penalty=args.repetition_penalty,
+                ),
+                style=eval_style,
+                lock_pronouns=args.lock_pronouns,
+            ),
         })
     model, losses, eval_history = train_adapter(
         base,
@@ -532,7 +604,17 @@ def main():
     })
     write_report(args.output / "adapter-eval.json", {
         **provenance,
-        **evaluate(heldout, generator(model, tokenizer, max_new_tokens=args.max_new_tokens), style=eval_style),
+        **evaluate(
+            heldout,
+            generator(
+                model,
+                tokenizer,
+                max_new_tokens=args.max_new_tokens,
+                repetition_penalty=args.repetition_penalty,
+            ),
+            style=eval_style,
+            lock_pronouns=args.lock_pronouns,
+        ),
     })
 
 

@@ -215,8 +215,45 @@ pub fn classify_vi_registers(lines: &[&str]) -> Vec<PronounRegister> {
         found.push(PronounRegister::ToiAnhChi);
     }
 
-    if has_any_word(&word_set, &["bé"]) && has_any_bigram(&all_words, &[("bé", "thích"), ("bé", "không")]) {
-        found.push(PronounRegister::SelfName);
+    if has_any_word(&word_set, &["bé"]) {
+        const PREFIX_GUARD: &[&str] = &["cậu", "cô", "em", "đứa", "thằng", "con", "nhỏ"];
+        const SELF_VERBS: &[&str] = &[
+            "được", "muốn", "thích", "không", "cũng", "sẽ", "đã", "biết", "vẽ", "ngoan", "đi",
+            "làm", "ăn", "hứa", "xin",
+        ];
+        let mut is_self_name = false;
+        for line in lines {
+            let raw_words: Vec<&str> = line
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for (idx, &raw_tok) in raw_words.iter().enumerate() {
+                if raw_tok.to_lowercase() != "bé" {
+                    continue;
+                }
+                let prev_lower = idx.checked_sub(1).and_then(|i| raw_words.get(i)).map(|w| w.to_lowercase());
+                if prev_lower
+                    .as_deref()
+                    .is_some_and(|p| PREFIX_GUARD.contains(&p))
+                {
+                    continue;
+                }
+                if let Some(&next_raw) = raw_words.get(idx + 1) {
+                    let next_lower = next_raw.to_lowercase();
+                    let next_is_cap = next_raw.chars().next().is_some_and(|c| c.is_uppercase());
+                    if SELF_VERBS.contains(&next_lower.as_str()) || next_is_cap {
+                        is_self_name = true;
+                        break;
+                    }
+                }
+            }
+            if is_self_name {
+                break;
+            }
+        }
+        if is_self_name {
+            found.push(PronounRegister::SelfName);
+        }
     }
 
     if found.is_empty() {
@@ -233,9 +270,11 @@ pub fn detect_ja_pronoun_cues(ja_lines: &[&str]) -> Vec<&'static str> {
     const CUES: &[&str] = &[
         "私", "あたし", "僕", "俺", "わし", "うち", "おいら", "拙者", "自分",
         "あなた", "あんた", "君", "お前", "てめえ", "貴様", "おぬし",
-        "先輩", "先生", "お姉ちゃん", "お兄ちゃん", "兄ちゃん", "兄貴",
-        "お母さん", "お父さん", "母さん", "父さん", "おじさん", "おばあちゃん",
-        "陛下", "殿下", "師匠", "隊長", "様", "そっち", "こっち",
+        "先輩", "先生", "お姉ちゃん", "お姉様", "お兄ちゃん", "お兄様", "兄ちゃん", "兄貴",
+        "お義兄さん", "お義姉さん",
+        "お母さん", "お父さん", "母さん", "父さん", "おじいちゃん", "おじさん", "おばあちゃん", "おばさん",
+        "陛下", "殿下", "お嬢様", "旦那様", "若様", "師匠", "隊長", "様",
+        "あいつ", "こいつ", "そいつ", "そっち", "こっち",
     ];
     let mut hits = Vec::new();
     for &cue in CUES {
@@ -250,13 +289,16 @@ pub fn format_ja_pronoun_cues(ja_lines: &[&str]) -> Option<String> {
     const CUE_HINTS: &[(&[&str], &str)] = &[
         (&["お姉ちゃん", "姉さん", "姉貴", "お姉様"], "Gọi \"chị – em\" với người chị (お姉ちゃん/姉さん)"),
         (&["お兄ちゃん", "兄さん", "兄ちゃん", "兄貴", "お兄様"], "Gọi \"anh – em\" với người anh (お兄ちゃん/兄さん)"),
+        (&["お義兄さん", "お義姉さん"], "Anh/chị dâu rể (お義兄さん/お義姉さん): xưng \"em – anh rể / chị dâu\""),
         (&["先輩"], "Tiền bối (先輩): xưng hô \"anh / chị – em\""),
         (&["先生", "師匠"], "Thầy/cô/sư phụ (先生/師匠): xưng \"em / trò / con – thầy / cô / sư phụ\""),
         (&["お母さん", "母さん", "ママ", "お父さん", "父さん", "パパ"], "Gia đình: xưng \"con – mẹ / bố\""),
         (&["おじいちゃん", "おばあちゃん"], "Ông bà: xưng \"cháu – ông / bà\""),
         (&["おじさん", "おばさん"], "Cô chú bác: xưng \"cháu – chú / bác / cô\""),
+        (&["お嬢様", "若様", "旦那様"], "Chủ – tớ/quý tộc (お嬢様/若様/旦那様): \"tiểu thư / thiếu gia / lão gia – tôi / thần\""),
         (&["陛下", "殿下", "姫様", "様"], "Tôn kính/quý tộc (陛下/殿下/様): \"thần / tôi – bệ hạ / điện hạ / công chúa / ngài\""),
         (&["お前", "てめえ", "貴様"], "Sắc thái suồng sã/gay gắt (お前/てめえ/貴様): dùng \"tao – mày\" hoặc \"ta – ngươi\", tránh \"bạn\""),
+        (&["あいつ", "こいつ", "そいつ"], "Ngôi 3 thân mật/suồng sã (あいつ/こいつ): dịch theo vai vế người nói (\"cậu ấy / hắn / thằng đó / nhỏ đó\"), tránh dịch cứng \"anh ta / cô ta\""),
         (&["俺"], "Ngôi 1 nam thân mật/suồng sã (俺): \"tớ\", \"tao\", \"anh\" hoặc \"tôi\" tùy quan hệ"),
         (&["僕"], "Ngôi 1 nam nhẹ nhàng/lịch sự (僕): \"tớ\", \"mình\", \"em\" hoặc \"tôi\""),
         (&["わし", "拙者", "余", "朕"], "Ngôi 1 cổ phong/trưởng bối (わし/拙者/朕): \"ta\", \"lão phu\", \"tại hạ\", \"trẫm\""),
@@ -305,7 +347,7 @@ pub fn summarize_pronoun_lock(prev_vi_pages: &[&[String]]) -> Option<String> {
     ))
 }
 
-fn is_intimate_or_kinship(reg: PronounRegister) -> bool {
+fn is_specialized_register(reg: PronounRegister) -> bool {
     matches!(
         reg,
         PronounRegister::ChiEm
@@ -313,6 +355,9 @@ fn is_intimate_or_kinship(reg: PronounRegister) -> bool {
             | PronounRegister::ConChaMe
             | PronounRegister::ChauOngBa
             | PronounRegister::ChauChuBacCo
+            | PronounRegister::ThayCoTro
+            | PronounRegister::TaiHaCacHa
+            | PronounRegister::TaNguoi
             | PronounRegister::ToCau
             | PronounRegister::TaoMay
             | PronounRegister::ThanBeHa
@@ -351,10 +396,10 @@ pub fn check_pronoun_drift(
 
     let curr_refs: Vec<&str> = current_vi.iter().map(String::as_str).collect();
     let curr_regs = classify_vi_registers(&curr_refs);
-    let intimate_established = is_intimate_or_kinship(dominant);
+    let specialized_established = is_specialized_register(dominant);
 
-    // 1. Detect literal "bên đó"/"bên này" for そっち/こっち when intimate/kinship register is established.
-    if intimate_established
+    // 1. Detect literal "bên đó"/"bên này" for そっち/こっち when specialized register is established.
+    if specialized_established
         && current_ja.iter().any(|j| j.contains("そっち") || j.contains("こっち"))
         && current_vi.iter().any(|v| {
             let l = v.to_lowercase();
@@ -368,8 +413,8 @@ pub fn check_pronoun_drift(
         ));
     }
 
-    // 2. Detect robotic standalone "bạn" when an intimate/kinship/rough/royal register is established.
-    if intimate_established
+    // 2. Detect robotic standalone "bạn" when an intimate/kinship/rough/royal/role register is established.
+    if specialized_established
         && current_vi.iter().any(|v| contains_robotic_ban(v))
         && !curr_regs.contains(&dominant)
     {
@@ -390,6 +435,9 @@ pub fn check_pronoun_drift(
                 | PronounRegister::AnhEm
                 | PronounRegister::ConChaMe
                 | PronounRegister::ChauOngBa
+                | PronounRegister::ChauChuBacCo
+                | PronounRegister::ThayCoTro
+                | PronounRegister::TaiHaCacHa
                 | PronounRegister::ThanBeHa
                 | PronounRegister::TaoMay
         )

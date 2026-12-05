@@ -24,13 +24,14 @@ Các tệp JSONL trong `data/` chứa các cảnh thoại tự viết cho dự �
 | Huấn luyện mở rộng | `data/train_extended.jsonl` | 20 | 60 | 126 |
 | Huấn luyện chuyên sâu tiếng Việt | `data/train_vietnamese_mastery.jsonl` | 30 | 92 | 207 |
 | Huấn luyện xưng hô phức tạp | `data/train_pronoun_complex.jsonl` | 25 | 75 | 153 |
+| Huấn luyện JVR v2.5 chống lặp & đủ 15 ngôi | `data/train_jvr_v2_mastery.jsonl` | 25 | 75 | 151 |
 | Đánh giá cơ sở | `data/eval.jsonl` | 4 | 12 | 27 |
-| Đánh giá mở rộng (kèm `checks`) | `data/eval_extended.jsonl` | 16 | 44 | 96 |
+| Đánh giá mở rộng (kèm `checks`) | `data/eval_extended.jsonl` | 21 | 57 | 123 |
 
 - Bộ từ điển **100+ SFX Nhật → Việt** và danh sách đen chống phiên âm romaji: [data/sfx_lexicon.json](data/sfx_lexicon.json).
 - Cẩm nang xử lý xưng hô Nhật → Việt (`私/あたし/僕/俺/わし/うち/おいら/自分` × `あなた/あんた/君/お前/貴様`, tự xưng tên, đổi xưng hô theo cảm xúc, ngôi thứ ba, `そっち/こっち`, SFX): [docs/vietnamese-translation-guide.md](docs/vietnamese-translation-guide.md).
 
-Kiểm tra toàn bộ 85 cảnh train + 20 cảnh eval và thống kê độ phủ xưng hô:
+Kiểm tra toàn bộ 110 cảnh train + 25 cảnh eval và thống kê độ phủ 15 ngôi xưng hô:
 
 ```powershell
 cargo run --release -- stats --all
@@ -85,6 +86,7 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 - **Khai thác phụ đề Nhật–Việt mở:** `cargo run --release -- fetch-opus --dataset opensubtitles-2024 --output data/raw/opus.jsonl`
 - **Từ dự án Lilyzono đã biên tập (`.lzp` v2):** `cargo run --release -- import-lzp path/to/chapter.lzp --output data/raw/from_lzp.jsonl`
 - **Tạo cặp DPO từ bản dịch thô vs bản sửa tay:** `cargo run --release -- dpo-diff --draft raw.lzp --proofread fixed.lzp --output data/dpo/pairs.jsonl`
+- **Tạo tập DPO chống lặp từ & chống trôi xưng hô tự động:** `cargo run --release -- export-dpo --all --style mixed --output data/dpo/pairs.jsonl`
 - **Distill từ endpoint miễn phí có từ điển SFX & khóa xưng hô:** `cargo run --release -- distill path/to/raw_ja.jsonl --output data/distilled/distilled.jsonl --model <free-model-id> --rpm 10 --concurrency 2 --daily-limit 200`
 
 ### 2. Huấn luyện trên Kaggle Miễn Phí (30 giờ GPU/tuần) & Xuất GGUF
@@ -100,11 +102,11 @@ Dùng `--optimizer paged_adamw_8bit` và `--auto-truncate-history` để tối �
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu126
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-cargo run --release -- export-sft --all --style mixed --output runs/sft_train.jsonl
-.\.venv\Scripts\python.exe train.py --preset hymt3-7b --sft-train runs/sft_train.jsonl --eval-file data/eval.jsonl --eval-file data/eval_extended.jsonl --output runs/pilot --epochs 2 --optimizer paged_adamw_8bit --auto-truncate-history --lr-schedule cosine --eval-every 40
+cargo run --release -- export-sft --all --style mixed --pronoun-lock-ratio 0.65 --output runs/sft_train.jsonl
+.\.venv\Scripts\python.exe train.py --preset qwen3-4b --sft-train runs/sft_train.jsonl --eval-file data/eval.jsonl --eval-file data/eval_extended.jsonl --output runs/pilot-jvr4b --epochs 2 --lock-pronouns --repetition-penalty 1.15 --optimizer paged_adamw_8bit --auto-truncate-history --lr-schedule cosine --eval-every 40
 ```
 
-Để chạy bản nhẹ 1.8B cho trình duyệt: thay `--preset hymt3-7b` bằng `--preset hymt3-1.8b`.
+Có thể thay `--preset qwen3-4b` (JVR 4B) bằng `--preset hymt3-7b` hoặc `--preset hymt3-1.8b`.
 
 ---
 

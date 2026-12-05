@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import random
 import re
 
 
@@ -169,6 +170,23 @@ def read_corpus(train_paths, eval_paths):
 
 def training_corpus():
     return read_corpus([ROOT / "data/train.jsonl"], [ROOT / "data/eval.jsonl"])
+
+
+def all_curated_corpus():
+    train_candidates = [
+        ROOT / "data/train.jsonl",
+        ROOT / "data/train_extended.jsonl",
+        ROOT / "data/train_vietnamese_mastery.jsonl",
+        ROOT / "data/train_pronoun_complex.jsonl",
+        ROOT / "data/train_jvr_v2_mastery.jsonl",
+    ]
+    eval_candidates = [
+        ROOT / "data/eval.jsonl",
+        ROOT / "data/eval_extended.jsonl",
+    ]
+    train_paths = [p for p in train_candidates if p.exists()]
+    eval_paths = [p for p in eval_candidates if p.exists()]
+    return read_corpus(train_paths, eval_paths)
 
 
 def _map_key_refs(source_keys, target_keys, refs):
@@ -426,6 +444,258 @@ def validate_translation(
         "glossary_hits": glossary_hits,
         "glossary_total": glossary_total,
     }
+
+
+_JA_CUE_HINTS = (
+    (("お姉ちゃん", "姉さん", "姉貴", "お姉様"), 'Gọi "chị – em" với người chị (お姉ちゃん/姉さん)'),
+    (("お兄ちゃん", "兄さん", "兄ちゃん", "兄貴", "お兄様"), 'Gọi "anh – em" với người anh (お兄ちゃん/兄さん)'),
+    (("お義兄さん", "お義姉さん"), 'Anh/chị dâu rể (お義兄さん/お義姉さん): xưng "em – anh rể / chị dâu"'),
+    (("先輩",), 'Tiền bối (先輩): xưng hô "anh / chị – em"'),
+    (("先生", "師匠"), 'Thầy/cô/sư phụ (先生/師匠): xưng "em / trò / con – thầy / cô / sư phụ"'),
+    (("お母さん", "母さん", "ママ", "お父さん", "父さん", "パパ"), 'Gia đình: xưng "con – mẹ / bố"'),
+    (("おじいちゃん", "おばあちゃん"), 'Ông bà: xưng "cháu – ông / bà"'),
+    (("おじさん", "おばさん"), 'Cô chú bác: xưng "cháu – chú / bác / cô"'),
+    (("お嬢様", "若様", "旦那様"), 'Chủ – tớ/quý tộc (お嬢様/若様/旦那様): "tiểu thư / thiếu gia / lão gia – tôi / thần"'),
+    (("陛下", "殿下", "姫様", "様"), 'Tôn kính/quý tộc (陛下/殿下/様): "thần / tôi – bệ hạ / điện hạ / công chúa / ngài"'),
+    (("お前", "てめえ", "貴様"), 'Sắc thái suồng sã/gay gắt (お前/てめえ/貴様): dùng "tao – mày" hoặc "ta – ngươi", tránh "bạn"'),
+    (("あいつ", "こいつ", "そいつ"), 'Ngôi 3 thân mật/suồng sã (あいつ/こいつ): dịch theo vai vế người nói ("cậu ấy / hắn / thằng đó / nhỏ đó"), tránh dịch cứng "anh ta / cô ta"'),
+    (("俺",), 'Ngôi 1 nam thân mật/suồng sã (俺): "tớ", "tao", "anh" hoặc "tôi" tùy quan hệ'),
+    (("僕",), 'Ngôi 1 nam nhẹ nhàng/lịch sự (僕): "tớ", "mình", "em" hoặc "tôi"'),
+    (("わし", "拙者", "余", "朕"), 'Ngôi 1 cổ phong/trưởng bối (わし/拙者/朕): "ta", "lão phu", "tại hạ", "trẫm"'),
+    (("そっち", "こっち"), 'Từ chỉ hướng そっち/こっち: đổi thành ngôi nhân vật ("cậu / em / anh / tớ"), KHÔNG dịch cứng "bên đó / bên này"'),
+)
+
+_REGISTER_LABELS = {
+    "to-cau": "tớ/mình – cậu",
+    "tao-may": "tao – mày",
+    "anh-em": "anh – em",
+    "chi-em": "chị – em",
+    "con-cha-me": "con – bố/mẹ",
+    "chau-ong-ba": "cháu – ông/bà",
+    "chau-chu-bac-co": "cháu – chú/bác/cô/dì",
+    "toi-cau": "tôi – cậu",
+    "toi-anh-chi": "tôi – anh/chị/cô/ông/ngài",
+    "ta-nguoi": "ta – ngươi/mi",
+    "than-be-ha": "thần/trẫm – bệ hạ/điện hạ",
+    "tai-ha-cac-ha": "tại hạ/lão phu – các hạ/tiểu tử",
+    "thay-co-tro": "em/trò/con – thầy/cô/sư phụ",
+}
+
+
+def _vi_words(text):
+    return [w.lower() for w in re.findall(r"[^\W\d_]+", text, re.UNICODE)]
+
+
+def _classify_page_registers(lines):
+    words = []
+    for line in lines:
+        words.extend(_vi_words(line))
+    word_set = set(words)
+    bigrams = set(zip(words, words[1:]))
+    found = []
+    if bigrams & {("bệ", "hạ"), ("điện", "hạ"), ("hạ", "thần"), ("vi", "thần"), ("thần", "thiếp"), ("hoàng", "thượng")} or word_set & {"trẫm", "khanh", "thần"}:
+        found.append("than-be-ha")
+    if bigrams & {("tại", "hạ"), ("các", "hạ"), ("lão", "phu"), ("tiền", "bối"), ("tiểu", "tử"), ("tiểu", "thư"), ("thiếu", "gia")} or word_set & {"huynh", "đệ", "muội"}:
+        found.append("tai-ha-cac-ha")
+    if word_set & {"tao", "mày", "đéo"} or ("bố", "mày") in bigrams:
+        found.append("tao-may")
+    if word_set & {"ngươi", "mi"} or ("ta" in word_set and ("chúng", "ta") not in bigrams):
+        found.append("ta-nguoi")
+    if (word_set & {"tớ", "cậu"}) and "tôi" not in word_set and "tao" not in word_set:
+        found.append("to-cau")
+    elif "mình" in word_set and "cậu" in word_set:
+        found.append("to-cau")
+    if "tôi" in word_set and "cậu" in word_set:
+        found.append("toi-cau")
+    if word_set & {"thầy", "trò"} or bigrams & {("sư", "phụ"), ("cô", "giáo"), ("thầy", "giáo")}:
+        found.append("thay-co-tro")
+    if "cháu" in word_set and (word_set & {"ông", "bà"}):
+        found.append("chau-ong-ba")
+    elif "cháu" in word_set and (word_set & {"chú", "bác", "cô", "dì"}):
+        found.append("chau-chu-bac-co")
+    elif (word_set & {"ông", "bà"}) and bigrams & {("bà", "ơi"), ("ông", "ơi")}:
+        found.append("chau-ong-ba")
+    if "con" in word_set and (word_set & {"mẹ", "bố", "cha", "ba", "má"}):
+        found.append("con-cha-me")
+    elif bigrams & {("mẹ", "ơi"), ("bố", "ơi"), ("cha", "ơi")}:
+        found.append("con-cha-me")
+    if "chị" in word_set and ("em" in word_set or ("tôi" not in word_set and "anh" not in word_set)):
+        found.append("chi-em")
+    if ("anh" in word_set and "em" in word_set) or ((bigrams & {("anh", "ơi"), ("em", "ơi")}) and "tôi" not in word_set):
+        found.append("anh-em")
+    if "tôi" in word_set and (word_set & {"anh", "chị", "cô", "ông", "ngài", "bạn"}):
+        found.append("toi-anh-chi")
+    return found
+
+
+def summarize_pronoun_lock(prev_vi_pages):
+    """Build [Active Pronoun Lock] hint matching Rust summarize_pronoun_lock."""
+    recent = list(prev_vi_pages[-6:])
+    counts = {}
+    for idx, page in enumerate(recent):
+        weight = 2 if idx + 2 >= len(recent) else 1
+        for reg in _classify_page_registers(page):
+            counts[reg] = counts.get(reg, 0) + weight
+    if not counts:
+        return None
+    best = max(counts, key=lambda reg: (counts[reg], 1 if reg != "toi-anh-chi" else 0))
+    return f"[Active Pronoun Lock] Keep established Vietnamese register from earlier pages: {_REGISTER_LABELS[best]}"
+
+
+def format_ja_pronoun_cues(ja_lines):
+    """Build [Japanese Pronoun & Address Cues] matching Rust format_ja_pronoun_cues."""
+    hints = []
+    for needles, desc in _JA_CUE_HINTS:
+        if any(needle in line for needle in needles for line in ja_lines):
+            hints.append(f"- {desc}")
+            if len(hints) >= 8:
+                break
+    if not hints:
+        return None
+    return "[Japanese Pronoun & Address Cues]\n" + "\n".join(hints)
+
+
+def repair_vi_translation(text, ja=""):
+    """Clean punctuation & collapse accidental decoder repetition loops."""
+    if not isinstance(text, str):
+        return ""
+    s = " ".join(text.split()).strip()
+    if len(s) >= 2 and s.startswith('"') and s.endswith('"') and '"' not in s[1:-1]:
+        s = s[1:-1].strip()
+    if not s:
+        return ""
+    s = re.sub(r"\.{4,}", "…", s)
+    s = re.sub(r"!{4,}", "!!", s)
+    s = re.sub(r"\?{4,}", "??", s)
+    s = re.sub(r"([^\W\d_])\1{5,}", lambda m: m.group(0)[:3], s, flags=re.UNICODE)
+    ja_has_laugh = any(p in ja for p in ("ハハ", "フフ", "ホホ", "アハ", "クス", "はは", "ふふ", "わは", "あは", "くす", "へへ", "笑"))
+    if not ja_has_laugh:
+        s = NOSPACE_SYLLABLE_REPEAT_RE.sub(r"\1", s)
+    return " ".join(s.split()).strip()
+
+
+def _replace_whole_ci(text, pattern, repl):
+    regex = re.compile(rf"(?<!\w){re.escape(pattern)}(?!\w)", re.IGNORECASE | re.UNICODE)
+
+    def _sub(match):
+        tok = match.group(0)
+        return repl.capitalize() if tok and tok[0].isupper() else repl
+
+    return regex.sub(_sub, text)
+
+
+def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126):
+    """Generate anti-repetition & anti-pronoun-drift DPO pairs cleanly in Python."""
+    styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
+    rng = random.Random(seed)
+    pairs = []
+
+    for scene_idx, scene in enumerate(scenes):
+        for page_idx, page in enumerate(scene.pages):
+            prev_vi = [list(p.vi.values()) for p in scene.pages[:page_idx]]
+            ja_lines = list(page.ja.values())
+            vi_items = list(page.vi.items())
+
+            drift = None
+            for idx, ja in enumerate(ja_lines):
+                if "そっち" in ja or "こっち" in ja:
+                    d_items = [list(item) for item in vi_items]
+                    orig = d_items[idx][1]
+                    mut = _replace_whole_ci(orig, "em", "bên đó")
+                    mut = _replace_whole_ci(mut, "cậu", "bên đó")
+                    if mut == orig:
+                        mut = f"Bên đó sao rồi, {orig}"
+                    d_items[idx][1] = mut
+                    drift = ("drift", dict(d_items))
+                    break
+            if drift is None and prev_vi and _classify_page_registers(list(page.vi.values())):
+                d_items = [list(item) for item in vi_items]
+                changed = False
+                for idx, (_, val) in enumerate(d_items):
+                    if list(page.ja.keys())[idx] in page.sfx_keys:
+                        continue
+                    nxt = val
+                    for pat in ("tớ", "mình", "em", "con", "cháu", "tao", "thần", "tại hạ"):
+                        nxt = _replace_whole_ci(nxt, pat, "tôi")
+                    for pat in ("cậu", "mày", "ngươi", "bệ hạ", "các hạ", "sư phụ", "chị", "anh"):
+                        nxt = _replace_whole_ci(nxt, pat, "bạn")
+                    if nxt != val:
+                        d_items[idx][1] = nxt
+                        changed = True
+                if changed:
+                    drift = ("drift", dict(d_items))
+
+            repeat = None
+            non_sfx = [
+                (idx, val) for idx, (k, val) in enumerate(vi_items)
+                if k not in page.sfx_keys and len(val.split()) >= 2
+            ]
+            if non_sfx:
+                t_idx, t_val = max(non_sfx, key=lambda x: len(x[1]))
+                r_items = [list(item) for item in vi_items]
+                variant = (scene_idx + page_idx) % 3
+                if variant == 0:
+                    w0 = re.findall(r"[^\W\d_]+", t_val, re.UNICODE)
+                    stutter = w0[0].lower() if w0 else "không"
+                    r_items[t_idx][1] = f"{stutter.capitalize()}, {stutter}, {stutter} {t_val}"
+                elif variant == 1:
+                    core = t_val.rstrip(".!?… ").strip()
+                    r_items[t_idx][1] = f"{core}, {core.lower()}, {t_val}"
+                else:
+                    r_items[t_idx][1] = f"{t_val} tôitôitôitôi"
+                repeat = ("repeat", dict(r_items))
+
+            sfx_bad = None
+            if page.sfx_keys:
+                s_items = [list(item) for item in vi_items]
+                target_k = page.sfx_keys[0]
+                for idx, (k, _) in enumerate(s_items):
+                    if k == target_k:
+                        s_items[idx][1] = ("Doki-doki", "Ko-on", "Shiin", "Gatan")[(scene_idx + page_idx) % 4]
+                        sfx_bad = ("sfx", dict(s_items))
+                        break
+
+            for current_style in styles:
+                msgs = prompt_for(
+                    page.ja,
+                    scene.pages[:page_idx],
+                    style=current_style,
+                    guide=scene.guide,
+                    glossary=scene.glossary,
+                    sfx_keys=page.sfx_keys,
+                    panels=page.panels,
+                )
+                if lock_pronouns:
+                    if prev_vi:
+                        lock_hint = summarize_pronoun_lock(prev_vi)
+                        if lock_hint:
+                            msgs[0]["content"] += "\n\n" + lock_hint
+                    cues = format_ja_pronoun_cues(ja_lines)
+                    if cues:
+                        msgs[0]["content"] += "\n\n" + cues
+
+                b_keys = lilyzono_keys(len(page.vi)) if current_style == "lilyzono" else None
+                chosen_obj = remap_keys(page.vi, b_keys) if b_keys else page.vi
+                chosen_str = json_object(chosen_obj)
+
+                for cand in (drift, repeat, sfx_bad):
+                    if cand is None:
+                        continue
+                    kind, rej_dict = cand
+                    rej_obj = remap_keys(rej_dict, b_keys) if b_keys else rej_dict
+                    rej_str = json_object(rej_obj)
+                    if rej_str == chosen_str:
+                        continue
+                    pairs.append({
+                        "id": f"{scene.id}-p{page_idx + 1}-{current_style}-{kind}",
+                        "style": current_style,
+                        "prompt": msgs,
+                        "chosen": chosen_str,
+                        "rejected": rej_str,
+                    })
+
+    rng.shuffle(pairs)
+    return pairs
 
 
 if __name__ == "__main__":

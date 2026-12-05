@@ -1,6 +1,7 @@
 pub mod corpus;
 pub mod data;
 pub mod distill;
+pub mod dpo;
 pub mod eval;
 pub mod gguf;
 pub mod http;

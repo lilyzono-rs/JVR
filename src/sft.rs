@@ -11,12 +11,22 @@ use crate::data::{
 use crate::prompt::{
     HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for_with_format,
 };
+use crate::pronouns::{format_ja_pronoun_cues, summarize_pronoun_lock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum SftStyle {
     Koharu,
     Lilyzono,
     Mixed,
+}
+
+#[derive(Clone, Debug)]
+pub struct SftExportOptions {
+    pub style: SftStyle,
+    pub cold_start_ratio: f64,
+    pub glossary_dropout: f64,
+    pub pronoun_lock_ratio: f64,
+    pub seed: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -58,31 +68,58 @@ pub fn export_sft_examples(
     glossary_dropout: f64,
     seed: u64,
 ) -> Result<Vec<SftExample>> {
+    export_sft_examples_with_options(
+        scenes,
+        &SftExportOptions {
+            style,
+            cold_start_ratio,
+            glossary_dropout,
+            pronoun_lock_ratio: 0.65,
+            seed,
+        },
+    )
+}
+
+pub fn export_sft_examples_with_options(
+    scenes: &[Scene],
+    opts: &SftExportOptions,
+) -> Result<Vec<SftExample>> {
     ensure!(
-        (0.0..=1.0).contains(&cold_start_ratio),
+        (0.0..=1.0).contains(&opts.cold_start_ratio),
         "cold_start_ratio must be in [0.0, 1.0]"
     );
     ensure!(
-        (0.0..=1.0).contains(&glossary_dropout),
+        (0.0..=1.0).contains(&opts.glossary_dropout),
         "glossary_dropout must be in [0.0, 1.0]"
     );
+    ensure!(
+        (0.0..=1.0).contains(&opts.pronoun_lock_ratio),
+        "pronoun_lock_ratio must be in [0.0, 1.0]"
+    );
 
-    let active_styles: &[PromptStyle] = match style {
+    let active_styles: &[PromptStyle] = match opts.style {
         SftStyle::Koharu => &[PromptStyle::Koharu],
         SftStyle::Lilyzono => &[PromptStyle::Lilyzono],
         SftStyle::Mixed => &[PromptStyle::Koharu, PromptStyle::Lilyzono],
     };
 
-    let mut rng = SplitMix64(seed);
+    let mut rng = SplitMix64(opts.seed);
     let mut examples = Vec::new();
 
     for (scene_idx, scene) in scenes.iter().enumerate() {
         for (page_idx, page) in scene.pages.iter().enumerate() {
+            let prev_vi_pages: Vec<Vec<String>> = scene.pages[..page_idx]
+                .iter()
+                .map(|p| p.vi.iter().map(|(_, v)| v.clone()).collect())
+                .collect();
+            let prev_vi_refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
+            let ja_refs: Vec<&str> = page.ja.iter().map(|(_, j)| j.as_str()).collect();
+
             for &current_style in active_styles {
                 let koharu_pretty = current_style == PromptStyle::Koharu && (scene_idx + page_idx) % 2 == 1;
                 let drop_guide = (!scene.guide.is_empty() || !scene.glossary.is_empty())
                     && page_idx > 0
-                    && rng.next_f64() < glossary_dropout;
+                    && rng.next_f64() < opts.glossary_dropout;
                 let guide_slice = if drop_guide { "" } else { scene.guide.as_str() };
                 let gloss_slice: &[(String, String)] = if drop_guide { &[] } else { &scene.glossary };
 
@@ -98,6 +135,18 @@ pub fn export_sft_examples(
                     HISTORY_CHARS_LILYZONO,
                     koharu_pretty,
                 );
+                if opts.pronoun_lock_ratio > 0.0 && rng.next_f64() < opts.pronoun_lock_ratio {
+                    if page_idx > 0
+                        && let Some(lock_hint) = summarize_pronoun_lock(&prev_vi_refs)
+                    {
+                        messages[0].content.push_str("\n\n");
+                        messages[0].content.push_str(&lock_hint);
+                    }
+                    if let Some(ja_cues) = format_ja_pronoun_cues(&ja_refs) {
+                        messages[0].content.push_str("\n\n");
+                        messages[0].content.push_str(&ja_cues);
+                    }
+                }
                 let assistant_content = match current_style {
                     PromptStyle::Koharu => {
                         if koharu_pretty {
@@ -125,7 +174,7 @@ pub fn export_sft_examples(
                     messages,
                 });
 
-                if page_idx > 0 && rng.next_f64() < cold_start_ratio {
+                if page_idx > 0 && rng.next_f64() < opts.cold_start_ratio {
                     let mut cold_msgs = prompt_for_with_format(
                         &page.ja,
                         &[],
@@ -138,6 +187,13 @@ pub fn export_sft_examples(
                         HISTORY_CHARS_LILYZONO,
                         koharu_pretty,
                     );
+                    if opts.pronoun_lock_ratio > 0.0
+                        && rng.next_f64() < opts.pronoun_lock_ratio
+                        && let Some(ja_cues) = format_ja_pronoun_cues(&ja_refs)
+                    {
+                        cold_msgs[0].content.push_str("\n\n");
+                        cold_msgs[0].content.push_str(&ja_cues);
+                    }
                     cold_msgs.push(Message::assistant(assistant_content));
                     examples.push(SftExample {
                         id: format!("{}-p{}-{}-cold", scene.id, page_idx + 1, style_label),

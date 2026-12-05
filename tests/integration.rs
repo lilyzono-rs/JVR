@@ -15,6 +15,7 @@ use manga_ja_vi::data::{
     read_corpus,
 };
 use manga_ja_vi::distill::{RawPage, RawScene, distill_scene_with_options};
+use manga_ja_vi::dpo::{DpoExportOptions, export_synthetic_dpo_pairs, write_dpo_jsonl};
 use manga_ja_vi::eval::{evaluate_scenes, evaluate_scenes_concurrent, format_markdown_summary};
 use manga_ja_vi::gguf::build_gguf_commands;
 use manga_ja_vi::http::HttpClient;
@@ -28,11 +29,11 @@ use manga_ja_vi::pronouns::{
     PronounRegister, check_pronoun_drift, classify_vi_registers, detect_ja_pronoun_cues,
     format_ja_pronoun_cues, summarize_pronoun_lock,
 };
-use manga_ja_vi::sft::{SftStyle, export_sft_examples, write_sft_jsonl};
+use manga_ja_vi::sft::{SftExportOptions, SftStyle, export_sft_examples, export_sft_examples_with_options, write_sft_jsonl};
 use manga_ja_vi::validate::{
     clean_vi_translation, has_page_cross_bubble_repetition, has_repetition_loop,
-    has_repetition_loop_for_source, validate_translation, validate_translation_full,
-    validate_translation_with_checks,
+    has_repetition_loop_for_source, repair_vi_translation, validate_translation,
+    validate_translation_full, validate_translation_with_checks,
 };
 
 struct TempDir {
@@ -83,7 +84,7 @@ fn write_lzp(path: &Path, pages: serde_json::Value) {
 }
 
 #[test]
-fn sfx_lexicon_and_all_85_train_20_eval_corpora_are_valid() {
+fn sfx_lexicon_and_all_110_train_25_eval_corpora_are_valid() {
     let root = repo_root();
     let lex = load_sfx_lexicon(&root.join("data/sfx_lexicon.json")).unwrap();
     assert!(lex.entries.len() >= 100);
@@ -103,6 +104,7 @@ fn sfx_lexicon_and_all_85_train_20_eval_corpora_are_valid() {
             &root.join("data/train_extended.jsonl"),
             &root.join("data/train_vietnamese_mastery.jsonl"),
             &root.join("data/train_pronoun_complex.jsonl"),
+            &root.join("data/train_jvr_v2_mastery.jsonl"),
         ],
         &[
             &root.join("data/eval.jsonl"),
@@ -110,8 +112,8 @@ fn sfx_lexicon_and_all_85_train_20_eval_corpora_are_valid() {
         ],
     )
     .unwrap();
-    assert_eq!(train.len(), 85);
-    assert_eq!(eval_set.len(), 20);
+    assert_eq!(train.len(), 110);
+    assert_eq!(eval_set.len(), 25);
 
     let mut total_cues = 0usize;
     let mut total_hits = 0usize;
@@ -770,4 +772,129 @@ fn jvr_v2_anti_repetition_and_pronoun_engine_checks() {
         )
         .is_some_and(|m| m.contains("bên đó"))
     );
+}
+
+#[test]
+fn jvr_v2_5_selfname_repair_sft_lock_and_synthetic_dpo_work() {
+    // 1. SelfName precision & false-positive guards
+    assert!(
+        classify_vi_registers(&["Mẹ ơi, hôm nay bé Hana được giải nhất vẽ tranh đấy!"])
+            .contains(&PronounRegister::SelfName)
+    );
+    assert!(
+        classify_vi_registers(&["Bé Miu cũng muốn lấy hộp bánh!"])
+            .contains(&PronounRegister::SelfName)
+    );
+    assert!(
+        !classify_vi_registers(&["Cậu bé chạy nhanh quá!", "Cô bé đó rất giỏi!"])
+            .contains(&PronounRegister::SelfName)
+    );
+
+    // 2. Expanded JA cues & specialized drift detection
+    let cues = detect_ja_pronoun_cues(&["お嬢様、お義兄さんが来ました", "あいつは逃げたぞ"]);
+    assert!(cues.contains(&"お嬢様"));
+    assert!(cues.contains(&"お義兄さん"));
+    assert!(cues.contains(&"あいつ"));
+    let formatted_cues = format_ja_pronoun_cues(&["お嬢様、お義兄さんが来ました", "あいつは逃げたぞ"]).unwrap();
+    assert!(formatted_cues.contains("tiểu thư"));
+    assert!(formatted_cues.contains("anh rể"));
+    assert!(formatted_cues.contains("thằng đó"));
+
+    assert!(
+        check_pronoun_drift(
+            &[&["Sư phụ ơi, con vung kiếm xong rồi ạ.".into()]],
+            &["Bạn sao rồi?".into()],
+            &["どうした？".into()],
+        )
+        .is_some_and(|m| m.contains("robotic 'bạn'"))
+    );
+
+    // 3. Hyphenated stutters & repair_vi_translation
+    assert!(has_repetition_loop("đ-đ-đ-đợi đã!"));
+    assert!(has_repetition_loop("k-k-k-không phải!"));
+    assert!(!has_repetition_loop("Đ-Đâu phải thế!"));
+    assert!(!has_repetition_loop("K-Khoan đã anh ơi!"));
+
+    assert_eq!(repair_vi_translation("Tôi tôi tôi không biết", ""), "Tôi không biết");
+    assert_eq!(repair_vi_translation("Không, không, không thể nào", ""), "Không thể nào");
+    assert_eq!(repair_vi_translation("Àààààà!", ""), "Ààà!");
+    assert_eq!(repair_vi_translation("tôitôitôitôi", ""), "tôi");
+    assert_eq!(
+        repair_vi_translation("Chị ở đây với em, chị ở đây với em", ""),
+        "Chị ở đây với em"
+    );
+    assert_eq!(repair_vi_translation("Từ từ thôi!", ""), "Từ từ thôi!");
+    assert_eq!(repair_vi_translation("Đ-Đâu phải!", ""), "Đ-Đâu phải!");
+    assert_eq!(repair_vi_translation("Ha ha ha!", "ハハハ"), "Ha ha ha!");
+
+    // 4. SFT export injects [Active Pronoun Lock] & [Japanese Pronoun & Address Cues]
+    let root = repo_root();
+    let (train, _) = read_corpus(
+        &[&root.join("data/train_jvr_v2_mastery.jsonl")],
+        &[&root.join("data/eval_extended.jsonl")],
+    )
+    .unwrap();
+    let sft_locked = export_sft_examples_with_options(
+        &train,
+        &SftExportOptions {
+            style: SftStyle::Mixed,
+            cold_start_ratio: 0.0,
+            glossary_dropout: 0.0,
+            pronoun_lock_ratio: 1.0,
+            seed: 4126,
+        },
+    )
+    .unwrap();
+    assert!(
+        sft_locked
+            .iter()
+            .any(|ex| ex.messages[0].content.contains("[Active Pronoun Lock]"))
+    );
+    assert!(
+        sft_locked
+            .iter()
+            .any(|ex| ex.messages[0].content.contains("[Japanese Pronoun & Address Cues]"))
+    );
+
+    // 5. Synthetic DPO preference generator produces strictly validated pairs
+    let pairs = export_synthetic_dpo_pairs(
+        &train,
+        &DpoExportOptions {
+            style: SftStyle::Mixed,
+            lock_pronouns: true,
+            seed: 4126,
+        },
+    )
+    .unwrap();
+    assert!(pairs.len() >= 100, "expected rich synthetic DPO dataset, got {}", pairs.len());
+    assert!(pairs.iter().any(|p| p.id.ends_with("-drift")));
+    assert!(pairs.iter().any(|p| p.id.ends_with("-repeat")));
+    assert!(pairs.iter().any(|p| p.id.ends_with("-sfx") || p.id.ends_with("-echo")));
+
+    let dir = TempDir::new();
+    let dpo_path = dir.path().join("dpo_synth.jsonl");
+    write_dpo_jsonl(&pairs, &dpo_path).unwrap();
+    assert_eq!(std::fs::read_to_string(&dpo_path).unwrap().lines().count(), pairs.len());
+
+    // 6. Python synthesize_dpo_pairs + all_curated_corpus parity smoke test
+    if let Ok(py_check) = Command::new("python").arg("--version").output()
+        && py_check.status.success()
+    {
+        let py_script = r#"
+from manga_data import all_curated_corpus, repair_vi_translation, synthesize_dpo_pairs
+train, ev = all_curated_corpus()
+assert len(train) == 110 and len(ev) == 25
+assert repair_vi_translation("Xin chao......") == "Xin chao…"
+assert repair_vi_translation("tôitôitôitôi") == "tôi"
+pairs = synthesize_dpo_pairs(train[:5], style="mixed", lock_pronouns=True, seed=4126)
+assert len(pairs) > 5 and all(p["chosen"] != p["rejected"] for p in pairs)
+print("py-ok", len(train), len(ev), len(pairs))
+"#;
+        let out = Command::new("python")
+            .current_dir(&root)
+            .args(["-c", py_script])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "python check failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }

@@ -14,6 +14,7 @@ use manga_ja_vi::data::{
     BASE_MODEL, BASE_REVISION, existing_source_pages, json_object, load_sfx_lexicon, read_corpus,
 };
 use manga_ja_vi::distill::{distill_scene_with_options, read_done_ids, read_raw_scenes};
+use manga_ja_vi::dpo::{DpoExportOptions, export_synthetic_dpo_pairs, write_dpo_jsonl};
 use manga_ja_vi::eval::{
     call_openai_chat_with_client, evaluate_scenes_concurrent_with_client, format_markdown_summary,
     write_json_new,
@@ -24,7 +25,7 @@ use manga_ja_vi::lzp::{extract_dpo_pairs, load_glossary_file, lzp_to_scene};
 use manga_ja_vi::opus::{OpusDataset, OpusMineOptions, download_opus_zip, mine_opus_moses_zip};
 use manga_ja_vi::prompt::PromptStyle;
 use manga_ja_vi::pronouns::{PronounRegister, classify_vi_registers};
-use manga_ja_vi::sft::{SftStyle, export_sft_examples, write_sft_jsonl};
+use manga_ja_vi::sft::{SftExportOptions, SftStyle, export_sft_examples_with_options, write_sft_jsonl};
 use manga_ja_vi::validate::validate_translation_with_checks;
 
 #[derive(Parser)]
@@ -64,6 +65,26 @@ enum Commands {
         cold_start_ratio: f64,
         #[arg(long, default_value_t = 0.2)]
         glossary_dropout: f64,
+        #[arg(long, default_value_t = 0.65)]
+        pronoun_lock_ratio: f64,
+        #[arg(long, default_value_t = 4126)]
+        seed: u64,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Export synthetic anti-repetition & anti-pronoun-drift DPO preference pairs from curated scenes.
+    ExportDpo {
+        #[arg(long = "train-file")]
+        train_files: Vec<PathBuf>,
+        #[arg(long = "eval-file")]
+        eval_files: Vec<PathBuf>,
+        /// Include all curated training files.
+        #[arg(long)]
+        all: bool,
+        #[arg(long, value_enum, default_value_t = SftStyle::Mixed)]
+        style: SftStyle,
+        #[arg(long, default_value_t = true)]
+        lock_pronouns: bool,
         #[arg(long, default_value_t = 4126)]
         seed: u64,
         #[arg(long)]
@@ -229,6 +250,7 @@ fn all_curated_train_files() -> Vec<PathBuf> {
         "data/train_extended.jsonl",
         "data/train_vietnamese_mastery.jsonl",
         "data/train_pronoun_complex.jsonl",
+        "data/train_jvr_v2_mastery.jsonl",
     ] {
         let path = PathBuf::from(candidate);
         if path.exists() {
@@ -324,6 +346,7 @@ fn main() -> Result<()> {
             style,
             cold_start_ratio,
             glossary_dropout,
+            pronoun_lock_ratio,
             seed,
             output,
         } => {
@@ -344,17 +367,62 @@ fn main() -> Result<()> {
             let train_refs: Vec<&Path> = train_paths.iter().map(PathBuf::as_path).collect();
             let eval_refs: Vec<&Path> = eval_paths.iter().map(PathBuf::as_path).collect();
             let (train_scenes, _) = read_corpus(&train_refs, &eval_refs)?;
-            let examples = export_sft_examples(
+            let examples = export_sft_examples_with_options(
                 &train_scenes,
-                style,
-                cold_start_ratio,
-                glossary_dropout,
-                seed,
+                &SftExportOptions {
+                    style,
+                    cold_start_ratio,
+                    glossary_dropout,
+                    pronoun_lock_ratio,
+                    seed,
+                },
             )?;
             write_sft_jsonl(&examples, &output)?;
             println!(
                 "Exported {} SFT turn(s) from {} scene(s) -> {}",
                 examples.len(),
+                train_scenes.len(),
+                output.display()
+            );
+        }
+        Commands::ExportDpo {
+            train_files,
+            eval_files,
+            all,
+            style,
+            lock_pronouns,
+            seed,
+            output,
+        } => {
+            let train_paths = if !train_files.is_empty() {
+                train_files
+            } else if all {
+                all_curated_train_files()
+            } else {
+                vec![PathBuf::from("data/train.jsonl")]
+            };
+            let eval_paths = if !eval_files.is_empty() {
+                eval_files
+            } else if all {
+                all_curated_eval_files()
+            } else {
+                vec![PathBuf::from("data/eval.jsonl")]
+            };
+            let train_refs: Vec<&Path> = train_paths.iter().map(PathBuf::as_path).collect();
+            let eval_refs: Vec<&Path> = eval_paths.iter().map(PathBuf::as_path).collect();
+            let (train_scenes, _) = read_corpus(&train_refs, &eval_refs)?;
+            let pairs = export_synthetic_dpo_pairs(
+                &train_scenes,
+                &DpoExportOptions {
+                    style,
+                    lock_pronouns,
+                    seed,
+                },
+            )?;
+            write_dpo_jsonl(&pairs, &output)?;
+            println!(
+                "Exported {} DPO preference pair(s) from {} scene(s) -> {}",
+                pairs.len(),
                 train_scenes.len(),
                 output.display()
             );

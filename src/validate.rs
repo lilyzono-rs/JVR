@@ -321,9 +321,9 @@ pub fn has_repetition_loop_for_source(vi: &str, ja: &str) -> bool {
         }
     }
 
-    // Repeated 3-6 word phrases occurring 2+ times consecutively.
+    // Repeated 3-8 word phrases occurring 2+ times consecutively.
     if !has_ja_dup_clause(ja) {
-        for n in 3..=6 {
+        for n in 3..=8 {
             if words.len() < n * 2 {
                 continue;
             }
@@ -348,6 +348,221 @@ pub fn has_repetition_loop_for_source(vi: &str, ja: &str) -> bool {
 
 pub fn has_repetition_loop(text: &str) -> bool {
     has_repetition_loop_for_source(text, "")
+}
+
+struct WordSpan {
+    lower: String,
+    end: usize,
+}
+
+fn word_spans(text: &str) -> Vec<WordSpan> {
+    let mut spans = Vec::new();
+    let mut active = false;
+    let mut buf = String::new();
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphabetic() {
+            active = true;
+            for lc in ch.to_lowercase() {
+                buf.push(lc);
+            }
+        } else if active {
+            active = false;
+            spans.push(WordSpan {
+                lower: std::mem::take(&mut buf),
+                end: idx,
+            });
+        }
+    }
+    if active {
+        spans.push(WordSpan {
+            lower: buf,
+            end: text.len(),
+        });
+    }
+    spans
+}
+
+fn collapse_char_streaks(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_alphabetic() {
+            let lc = ch.to_lowercase().next();
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_alphabetic() && chars[j].to_lowercase().next() == lc {
+                j += 1;
+            }
+            let keep = if j - i >= 6 { i + 3 } else { j };
+            for &c in &chars[i..keep] {
+                out.push(c);
+            }
+            i = j;
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn collapse_nospace_syllable_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    let lower_chars: Vec<char> = chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    for len in 2..=4 {
+        if chars.len() < len * 4 {
+            continue;
+        }
+        let mut i = 0usize;
+        while i + len * 4 <= chars.len() {
+            let chunk = &lower_chars[i..i + len];
+            if (1..4).all(|k| &lower_chars[i + k * len..i + (k + 1) * len] == chunk) {
+                let mut reps = 4usize;
+                while i + (reps + 1) * len <= chars.len()
+                    && &lower_chars[i + reps * len..i + (reps + 1) * len] == chunk
+                {
+                    reps += 1;
+                }
+                let mut rebuilt = String::new();
+                for &c in &chars[..i + len] {
+                    rebuilt.push(c);
+                }
+                for &c in &chars[i + reps * len..] {
+                    rebuilt.push(c);
+                }
+                return collapse_nospace_syllable_token(&rebuilt);
+            }
+            i += 1;
+        }
+    }
+    token.to_owned()
+}
+
+fn collapse_nospace_loops_in_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut alpha_buf = String::new();
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            alpha_buf.push(ch);
+        } else {
+            if !alpha_buf.is_empty() {
+                out.push_str(&collapse_nospace_syllable_token(&alpha_buf));
+                alpha_buf.clear();
+            }
+            out.push(ch);
+        }
+    }
+    if !alpha_buf.is_empty() {
+        out.push_str(&collapse_nospace_syllable_token(&alpha_buf));
+    }
+    out
+}
+
+pub fn repair_vi_translation(vi: &str, ja: &str) -> String {
+    let mut s = clean_vi_translation(vi);
+    if s.is_empty() {
+        return s;
+    }
+
+    s = collapse_char_streaks(&s);
+
+    let ja_has_laugh = [
+        "ハハ", "フフ", "ホホ", "アハ", "クス", "はは", "ふふ", "わは", "あは", "くす", "へへ", "笑",
+    ]
+    .iter()
+    .any(|pat| ja.contains(pat));
+    let ja_has_triple = has_ja_triple_repeat(ja);
+
+    if !ja_has_laugh {
+        s = collapse_nospace_loops_in_text(&s);
+    }
+
+    // Collapse consecutive duplicate clauses of 3..=8 words (longest first).
+    if !has_ja_dup_clause(ja) {
+        loop {
+            let spans = word_spans(&s);
+            let mut replaced = false;
+            for n in (3..=8).rev() {
+                if spans.len() < n * 2 {
+                    continue;
+                }
+                for start in 0..=(spans.len() - n * 2) {
+                    let matches = (0..n).all(|k| spans[start + k].lower == spans[start + n + k].lower);
+                    if matches {
+                        let cut_start = spans[start + n - 1].end;
+                        let cut_end = spans[start + n * 2 - 1].end;
+                        let mut next_s = String::with_capacity(s.len());
+                        next_s.push_str(&s[..cut_start]);
+                        next_s.push_str(&s[cut_end..]);
+                        s = next_s;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if replaced {
+                    break;
+                }
+            }
+            if !replaced {
+                break;
+            }
+        }
+    }
+
+    // Collapse 3+ consecutive identical word stutters when not legitimately repeated in source.
+    loop {
+        let spans = word_spans(&s);
+        let short_sfx = is_short_kana_sfx(ja) && spans.len() <= 4;
+        let uppercase_sfx = s == s.to_uppercase();
+        let mut replaced = false;
+        let mut i = 0usize;
+        while i < spans.len() {
+            let mut j = i + 1;
+            while j < spans.len() && spans[j].lower == spans[i].lower {
+                j += 1;
+            }
+            let run = j - i;
+            if run >= 3 {
+                let word = spans[i].lower.as_str();
+                let laugh_tok = matches!(
+                    word,
+                    "ha" | "hi" | "hu" | "hê" | "hô" | "hà" | "hì" | "khà"
+                );
+                let interjection = laugh_tok
+                    || matches!(
+                        word,
+                        "a" | "à" | "á" | "ơ" | "ư" | "không" | "khoan" | "đừng" | "đợi" | "ầm"
+                    );
+                let sfx_ok = (word == "ầm" && spans.len() <= 4 && uppercase_sfx) || short_sfx;
+                let exempt =
+                    run < 4 && ((ja_has_triple && interjection) || (ja_has_laugh && laugh_tok) || sfx_ok);
+                if !exempt {
+                    let keep_end = if (ja_has_triple && interjection) || (ja_has_laugh && laugh_tok) || sfx_ok {
+                        spans[i + 2].end
+                    } else {
+                        spans[i].end
+                    };
+                    let skip_end = spans[j - 1].end;
+                    let mut next_s = String::with_capacity(s.len());
+                    next_s.push_str(&s[..keep_end]);
+                    next_s.push_str(&s[skip_end..]);
+                    s = next_s;
+                    replaced = true;
+                    break;
+                }
+            }
+            i = j;
+        }
+        if !replaced {
+            break;
+        }
+    }
+
+    clean_vi_translation(&s)
 }
 
 pub fn has_page_cross_bubble_repetition(
