@@ -10,12 +10,14 @@ ROOT = Path(__file__).resolve().parent
 BASE_MODEL = "tencent/Hy-MT3-7B"
 BASE_REVISION = "769b1a2c00af445807aa1b623a43f21549b9feae"
 BASE_MODEL_1_8B = "tencent/Hy-MT3-1.8B"
+BASE_MODEL_4B = "Qwen/Qwen3-4B-Instruct-2507"
+BASE_MODEL_4B_GGUF = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
 SYSTEM = (
     "Translate the manga text in each message into Vietnamese. Each message is a page's "
     "texts as a JSON object, numbered in reading order: translate only the values, and "
     "never alter the structure or the keys. Output only the translated JSON, without any "
     "explanation. Use earlier pages for names, terms, tone, and forms of address. "
-    "Keep the dialogue concise and preserve uncertainty."
+    "Keep the dialogue concise, preserve uncertainty, and never repeat words, syllables, or phrases in a loop."
 )
 HISTORY_PAGES = 2
 HISTORY_PAGES_LILYZONO = 4
@@ -24,8 +26,9 @@ HISTORY_CHARS_LILYZONO = 4500
 KANA_RE = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u31f0-\u31ff\uff66-\uff9f]")
 CJK_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
 FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
-CHAR_REPEAT_RE = re.compile(r"(.)\1{11,}")
-PHRASE_REPEAT_RE = re.compile(r"(\b\w+(?:\s+\w+){1,4}\b)(?:\s+\1){3,}", re.IGNORECASE)
+CHAR_REPEAT_RE = re.compile(r"([^\W\d_])\1{5,}", re.UNICODE)
+NOSPACE_SYLLABLE_REPEAT_RE = re.compile(r"([^\W\d_]{2,4})\1{3,}", re.IGNORECASE | re.UNICODE)
+PHRASE_REPEAT_RE = re.compile(r"(\b\w+(?:\s+\w+){1,5}\b)(?:\s+\1){2,}", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -191,8 +194,9 @@ def system_for(style="koharu", *, guide="", glossary=None, sfx_keys=(), panels=(
             "Translate Japanese manga dialogue, narration and sound effects into natural Vietnamese.",
             "Preserve meaning, tone, uncertainty and the numbered JSON keys. Use the reading order and earlier pages as context.",
             "Keep each balloon concise. Use the provided forms of address and names exactly.",
-            "When the relationship is unclear, use neutral wording. Never invent a speaker, gender or relationship.",
-            "Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages.",
+            "When the relationship is unclear, use neutral wording or omit the subject naturally. Never invent a speaker, gender or relationship.",
+            'Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages; NEVER use stiff "bạn" for close peers/siblings, and resolve そっち/こっち by pronoun instead of literal "bên đó/bên này".',
+            "NEVER repeat the same word, syllable, or phrase in a loop; NEVER output identical translations for unrelated lines.",
         ]
         if len(panels) >= 2:
             panel_desc = "; ".join(
@@ -289,9 +293,30 @@ def extract_json_text(raw):
 
 
 def has_repetition_loop(text):
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not text.strip():
         return False
-    return bool(CHAR_REPEAT_RE.search(text) or PHRASE_REPEAT_RE.search(text))
+    if CHAR_REPEAT_RE.search(text) or NOSPACE_SYLLABLE_REPEAT_RE.search(text) or PHRASE_REPEAT_RE.search(text):
+        return True
+    words = [w.lower() for w in re.findall(r"[^\W\d_]+", text, re.UNICODE)]
+    if not words:
+        return False
+    run = 1
+    for i in range(1, len(words)):
+        if words[i] == words[i - 1]:
+            run += 1
+            if run >= 4 or (run >= 3 and words[i] != "ầm"):
+                return True
+        else:
+            run = 1
+    for size in range(3, 7):
+        if len(words) < size * 2:
+            continue
+        for i in range(len(words) - size * 2 + 1):
+            if words[i : i + size] == words[i + size : i + size * 2]:
+                return True
+    if len(words) >= 10 and (len(set(words)) / len(words)) < 0.42:
+        return True
+    return False
 
 
 def parse_translation(raw, source):

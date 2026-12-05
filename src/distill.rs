@@ -14,7 +14,7 @@ use crate::data::{
 use crate::prompt::{
     HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for, teacher_system_for_distill,
 };
-use crate::pronouns::summarize_pronoun_lock;
+use crate::pronouns::{format_ja_pronoun_cues, summarize_pronoun_lock};
 use crate::validate::validate_translation_full;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -192,11 +192,18 @@ where
                 HISTORY_CHARS_LILYZONO,
             );
             messages[0].content = teacher_system_for_distill(&messages[0].content, &sfx_hints);
-            if lock_pronouns && !prev_vi_pages.is_empty() {
-                let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
-                if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+            if lock_pronouns {
+                if !prev_vi_pages.is_empty() {
+                    let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
+                    if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+                        messages[0].content.push_str("\n\n");
+                        messages[0].content.push_str(&lock_hint);
+                    }
+                }
+                let ja_refs: Vec<&str> = raw_page.ja.iter().map(String::as_str).collect();
+                if let Some(ja_cues) = format_ja_pronoun_cues(&ja_refs) {
                     messages[0].content.push_str("\n\n");
-                    messages[0].content.push_str(&lock_hint);
+                    messages[0].content.push_str(&ja_cues);
                 }
             }
             if attempt == 1 && !last_errors.is_empty() {

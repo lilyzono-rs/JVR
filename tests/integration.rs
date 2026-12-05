@@ -26,11 +26,13 @@ use manga_ja_vi::prompt::{
 };
 use manga_ja_vi::pronouns::{
     PronounRegister, check_pronoun_drift, classify_vi_registers, detect_ja_pronoun_cues,
-    summarize_pronoun_lock,
+    format_ja_pronoun_cues, summarize_pronoun_lock,
 };
 use manga_ja_vi::sft::{SftStyle, export_sft_examples, write_sft_jsonl};
 use manga_ja_vi::validate::{
-    validate_translation, validate_translation_full, validate_translation_with_checks,
+    clean_vi_translation, has_page_cross_bubble_repetition, has_repetition_loop,
+    has_repetition_loop_for_source, validate_translation, validate_translation_full,
+    validate_translation_with_checks,
 };
 
 struct TempDir {
@@ -692,4 +694,80 @@ fn notebooks_docs_and_integrations_are_valid() {
     assert!(root.join("integrations/koharu_catalog_entry.rs").exists());
     assert!(root.join("integrations/lilyzono_browser_model.ts").exists());
     assert!(root.join("integrations/MODEL_CARD_TEMPLATE.md").exists());
+}
+
+#[test]
+fn jvr_v2_anti_repetition_and_pronoun_engine_checks() {
+    assert!(has_repetition_loop("Tôi tôi tôi không biết"));
+    assert!(has_repetition_loop("Không, không, không thể nào"));
+    assert!(has_repetition_loop("Anh ơi anh ơi anh ơi"));
+    assert!(has_repetition_loop("Tôi không biết tôi không biết"));
+    assert!(has_repetition_loop("Àààààà!"));
+    assert!(has_repetition_loop("tôitôitôitôi"));
+    assert!(has_repetition_loop("Cái gì cái gì cái gì cái gì cái gì cái gì"));
+
+    assert!(!has_repetition_loop("Từ từ thôi!"));
+    assert!(!has_repetition_loop("RÀO RÀO"));
+    assert!(!has_repetition_loop("ẦM ẦM ẦM"));
+    assert!(!has_repetition_loop("Đi đi!"));
+    assert!(has_repetition_loop_for_source("Ha ha ha!", "ハハハ") == false);
+    assert_eq!(clean_vi_translation("  \"Xin chào......\"  "), "Xin chào…");
+
+    let cross_src = vec![
+        ("B001".into(), "あ".into()),
+        ("B002".into(), "い".into()),
+        ("B003".into(), "う".into()),
+    ];
+    let cross_tr = vec![
+        ("B001".into(), "Tôi không hiểu đâu".into()),
+        ("B002".into(), "Tôi không hiểu đâu".into()),
+        ("B003".into(), "Tôi không hiểu đâu".into()),
+    ];
+    assert!(has_page_cross_bubble_repetition(&cross_src, &cross_tr));
+
+    let cues = format_ja_pronoun_cues(&[
+        "お姉ちゃん、そっちは大丈夫？",
+        "お前も先輩に挨拶しろ",
+        "陛下のお通りだ",
+    ])
+    .unwrap();
+    assert!(cues.contains("chị – em"));
+    assert!(cues.contains("そっち/こっち"));
+    assert!(cues.contains("お前"));
+    assert!(cues.contains("陛下"));
+
+    let history = vec![
+        vec!["Tôi xin lỗi anh".into()],
+        vec!["Tôi không biết anh".into()],
+        vec!["Chị ơi đợi em!".into()],
+        vec!["Em không sao đâu chị".into()],
+    ];
+    let history_refs: Vec<&[String]> = history.iter().map(Vec::as_slice).collect();
+    let lock = summarize_pronoun_lock(&history_refs).unwrap();
+    assert!(lock.contains("chị – em"), "Recent 2x weight should prefer chị – em, got {lock}");
+
+    assert!(
+        check_pronoun_drift(
+            &[&history[2]],
+            &["Bạn sao thế?".into()],
+            &["どうした？".into()],
+        )
+        .is_some_and(|m| m.contains("robotic 'bạn'"))
+    );
+    assert!(
+        check_pronoun_drift(
+            &[&history[2]],
+            &["Chị có người bạn thân mới ạ.".into(), "Em thích lắm chị ơi.".into()],
+            &["新しい親友ができた".into(), "うれしい".into()],
+        )
+        .is_none()
+    );
+    assert!(
+        check_pronoun_drift(
+            &[&history[2]],
+            &["Bên đó sao rồi?".into()],
+            &["そっちはどう？".into()],
+        )
+        .is_some_and(|m| m.contains("bên đó"))
+    );
 }

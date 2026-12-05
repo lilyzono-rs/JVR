@@ -16,10 +16,10 @@
         markup: None,
         kind: Some(TRANSLATION),
         sampling: Sampling {
-            temperature: Some(0.7),
-            top_p: Some(0.6),
-            top_k: Some(20),
-            repeat_penalty: Some(1.05),
+            temperature: Some(0.25),
+            top_p: Some(0.85),
+            top_k: Some(40),
+            repeat_penalty: Some(1.15),
             ..GREEDY
         },
         languages: Some(&["vi"]),

@@ -3,13 +3,14 @@
 Pipeline **Rust + PyTorch** (chi phí **0 đồng**) để khai thác hội thoại Nhật–Việt thực tế, làm sạch dữ liệu, chuẩn hóa hệ thống xưng hô tiếng Việt, đánh giá và fine-tune **Hy‑MT3** (`Hy‑MT3 7B` cho desktop và `Hy‑MT3 1.8B` cho trình duyệt) — tương thích trực tiếp với cả **[Koharu](https://github.com/koharu-rs/koharu)** và **[Lilyzono](https://github.com/surinatheworld/lilyzono)**.
 
 - **Tầng CPU viết bằng Rust (`src/`)**:
-  - `pronouns.rs`: Bộ phân loại 15 ngôi xưng hô tiếng Việt (`tớ–cậu`, `tao–mày`, `anh–em`, `chị–em`, `con–bố/mẹ`, `cháu–ông/bà`, `cháu–chú/bác/cô/dì`, `ta–ngươi`, `thần–bệ hạ`, `tại hạ–các hạ`...), phát hiện trôi xưng hô giữa các trang (`check_pronoun_drift`) và khóa xưng hô (`--lock-pronouns`).
+  - `pronouns.rs`: Bộ phân loại 15 ngôi xưng hô tiếng Việt (`tớ–cậu`, `tao–mày`, `anh–em`, `chị–em`, `con–bố/mẹ`, `cháu–ông/bà`, `cháu–chú/bác/cô/dì`, `ta–ngươi`, `thần–bệ hạ`, `tại hạ–các hạ`...), ưu tiên 2× trọng số 2 trang gần nhất, phân tích manh mối xưng hô tiếng Nhật trên trang (`format_ja_pronoun_cues`), phát hiện trôi ngôi / từ `"bạn"` gượng gạo / `"bên đó"` cứng (`check_pronoun_drift`) và khóa xưng hô (`--lock-pronouns`).
+  - `validate.rs`: Chống lặp từ, lặp cụm từ, lặp âm/ký tự không khoảng trắng, loãng từ vựng, copy-paste trùng câu giữa các bóng thoại cùng trang, lọc romaji SFX và chuẩn hóa dấu câu tiếng Việt (`clean_vi_translation`).
   - `opus.rs`: Lệnh `fetch-opus` tải và khai thác trực tiếp kho phụ đề song ngữ Nhật–Việt thật từ **OPUS OpenSubtitles v2024 / Tatoeba / TED2020** cân bằng theo từng cặp xưng hô.
   - `http.rs`: Client HTTP/1.1 keep-alive thuần Rust (tái sử dụng kết nối TCP cho `llama-server` local) và tự động retry/backoff với HTTPS.
   - `sft.rs`: Lệnh `export-sft` xuất một nguồn dữ liệu ChatML thống nhất cho `train.py --sft-train` (có bài kiểm tra đối khớp 1-1 với Python trong CI).
 - **Tầng GPU giữ gọn bằng Python/PyTorch (`train.py`, `windows_checkpoint.py`, `notebooks/`)**: Huấn luyện QLoRA 4-bit NF4 trên CUDA (`RTX 4060 8 GB` với `PagedAdamW8bit` + `--auto-truncate-history`, hoặc GPU miễn phí trên Kaggle/Colab) với cosine warmup, dropout và tự động lưu `adapter-best` theo eval loss.
 
-Model nền 7B được ghim tại [checkpoint Tencent Hy‑MT3 7B](https://huggingface.co/tencent/Hy-MT3-7B/tree/769b1a2c00af445807aa1b623a43f21549b9feae) (Apache 2.0), và bản nhẹ 1.8B tại [Tencent Hy‑MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B).
+Model nền 7B được ghim tại [checkpoint Tencent Hy‑MT3 7B](https://huggingface.co/tencent/Hy-MT3-7B/tree/769b1a2c00af445807aa1b623a43f21549b9feae) (Apache 2.0), bản nhẹ 1.8B tại [Tencent Hy‑MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B), và bản JVR v2 cho trình duyệt (`Qwen/Qwen3-4B-Instruct-2507` / [unsloth/Qwen3-4B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF), kèm tham số chống lặp `repeat_penalty`/`frequency_penalty`/`presence_penalty`).
 
 ---
 

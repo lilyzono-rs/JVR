@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::data::{Page, Scene, koharu_keys, lilyzono_keys, map_entries_to_map, remap_keys};
 use crate::http::HttpClient;
 use crate::prompt::{HISTORY_CHARS_LILYZONO, Message, PromptStyle, prompt_for};
-use crate::pronouns::summarize_pronoun_lock;
+use crate::pronouns::{format_ja_pronoun_cues, summarize_pronoun_lock};
 use crate::validate::validate_translation_full;
 
 #[derive(Clone, Debug, Serialize)]
@@ -101,11 +101,18 @@ where
             None,
             HISTORY_CHARS_LILYZONO,
         );
-        if lock_pronouns && !prev_vi_pages.is_empty() {
-            let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
-            if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+        if lock_pronouns {
+            if !prev_vi_pages.is_empty() {
+                let refs: Vec<&[String]> = prev_vi_pages.iter().map(Vec::as_slice).collect();
+                if let Some(lock_hint) = summarize_pronoun_lock(&refs) {
+                    messages[0].content.push_str("\n\n");
+                    messages[0].content.push_str(&lock_hint);
+                }
+            }
+            let ja_refs: Vec<&str> = page.ja.iter().map(|(_, s)| s.as_str()).collect();
+            if let Some(ja_cues) = format_ja_pronoun_cues(&ja_refs) {
                 messages[0].content.push_str("\n\n");
-                messages[0].content.push_str(&lock_hint);
+                messages[0].content.push_str(&ja_cues);
             }
         }
 
@@ -411,6 +418,9 @@ pub fn call_openai_chat_with_client(
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "repeat_penalty": 1.15,
+        "frequency_penalty": 0.15,
+        "presence_penalty": 0.10,
     }))?;
     let (status_code, resp_body) = client.post_json(&url, api_key, &body)?;
     ensure!(
@@ -444,8 +454,8 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
         String::new(),
         format!("- Model: `{model}`"),
         String::new(),
-        "| Style | Valid JSON | Strict Pass | Balloons | Kana-Free | CJK-Free | Echo-Free | Romaji-Free | No-MT-Calque | Pronoun-OK | Glossary | VI-Cues |".to_owned(),
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
+        "| Style | Valid JSON | Strict Pass | Balloons | Kana-Free | CJK-Free | Echo-Free | Rep-Free | Romaji-Free | No-MT-Calque | Pronoun-OK | Glossary | VI-Cues |".to_owned(),
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |".to_owned(),
     ];
     for item in reports {
         let glossary = if item.glossary_total > 0 {
@@ -459,7 +469,7 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
             "n/a".to_owned()
         };
         lines.push(format!(
-            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} | {} |",
+            "| {} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {} | {} |",
             item.style,
             item.valid_pages,
             item.pages,
@@ -472,6 +482,8 @@ pub fn format_markdown_summary(model: &str, reports: &[&EvalReport]) -> String {
             item.cjk_free_pages,
             item.pages,
             item.echo_free_pages,
+            item.pages,
+            item.repetition_free_pages,
             item.pages,
             item.romaji_sfx_free_pages,
             item.pages,

@@ -1,7 +1,9 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::Serialize;
 
 use crate::data::{PageChecks, map_entries_to_map, parse_unique_json_object};
-use crate::pronouns::check_pronoun_drift;
+use crate::pronouns::{check_pronoun_drift, tokenize_vi_words};
 
 const ROMAJI_SFX_TOKENS: &[&str] = &[
     "ko-on",
@@ -153,29 +155,213 @@ pub fn is_bloated_balloon(ja: &str, vi: &str) -> bool {
     vi_len > 75 && (vi_len as f64) > (ja_len as f64) * 4.5
 }
 
-pub fn has_repetition_loop(text: &str) -> bool {
-    let mut prev: Option<char> = None;
-    let mut streak = 0usize;
-    for ch in text.chars() {
-        if Some(ch) == prev {
-            streak += 1;
-            if streak >= 12 {
+fn has_ja_triple_repeat(ja: &str) -> bool {
+    let chars: Vec<char> = ja.trim().chars().collect();
+    for w in 1..=3 {
+        if chars.len() < w * 3 {
+            continue;
+        }
+        for i in 0..=(chars.len() - w * 3) {
+            if (1..3).all(|k| chars[i..i + w] == chars[i + k * w..i + (k + 1) * w]) {
                 return true;
             }
+        }
+    }
+    false
+}
+
+fn has_ja_dup_clause(ja: &str) -> bool {
+    let chars: Vec<char> = ja.trim().chars().collect();
+    if chars.len() < 8 {
+        return false;
+    }
+    for len in 4..=(chars.len() / 2) {
+        for i in 0..=(chars.len() - len * 2) {
+            if chars[i..i + len] == chars[i + len..i + len * 2] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_nospace_syllable_loop(token: &str) -> bool {
+    let chars: Vec<char> = token.chars().collect();
+    for len in 2..=4 {
+        if chars.len() < len * 4 {
+            continue;
+        }
+        for i in 0..=(chars.len() - len * 4) {
+            let chunk = &chars[i..i + len];
+            if (1..4).all(|k| &chars[i + k * len..i + (k + 1) * len] == chunk) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn clean_vi_translation(text: &str) -> String {
+    let mut s = normalize_whitespace(text);
+    if s.len() >= 2
+        && s.starts_with('"')
+        && s.ends_with('"')
+        && !s[1..s.len() - 1].contains('"')
+    {
+        s = s[1..s.len() - 1].trim().to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if matches!(ch, '.' | '!' | '?') {
+            let start = i;
+            while i < chars.len() && chars[i] == ch {
+                i += 1;
+            }
+            let count = i - start;
+            if ch == '.' && count >= 4 {
+                out.push('…');
+            } else if matches!(ch, '!' | '?') && count >= 4 {
+                out.push(ch);
+                out.push(ch);
+            } else {
+                for _ in 0..count {
+                    out.push(ch);
+                }
+            }
         } else {
-            prev = Some(ch);
-            streak = 1;
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out.trim().to_owned()
+}
+
+pub fn has_repetition_loop_for_source(vi: &str, ja: &str) -> bool {
+    let cleaned = clean_vi_translation(vi);
+    if cleaned.is_empty() {
+        return false;
+    }
+
+    let mut prev: Option<char> = None;
+    let mut streak = 0usize;
+    for ch in cleaned.chars() {
+        if ch.is_alphabetic() {
+            let lc = ch.to_lowercase().next();
+            if lc == prev {
+                streak += 1;
+                if streak >= 6 {
+                    return true;
+                }
+            } else {
+                prev = lc;
+                streak = 1;
+            }
+        } else {
+            prev = None;
+            streak = 0;
         }
     }
 
-    let words: Vec<String> = text.split_whitespace().map(|w| w.to_lowercase()).collect();
-    for n in 2..=5 {
-        if words.len() < n * 4 {
-            continue;
+    let ja_has_laugh = [
+        "ハハ", "フフ", "ホホ", "アハ", "クス", "はは", "ふふ", "わは", "あは", "くす", "へへ", "笑",
+    ]
+    .iter()
+    .any(|pat| ja.contains(pat));
+    let words = tokenize_vi_words(&cleaned);
+    if words.is_empty() {
+        return false;
+    }
+
+    if !ja_has_laugh && words.iter().any(|w| has_nospace_syllable_loop(w)) {
+        return true;
+    }
+
+    let ja_has_triple = has_ja_triple_repeat(ja);
+    let short_sfx = is_short_kana_sfx(ja) && words.len() <= 4;
+    let mut run = 1usize;
+    for i in 1..words.len() {
+        if words[i] == words[i - 1] {
+            run += 1;
+            if run >= 4 {
+                return true;
+            }
+            let laugh_tok = matches!(
+                words[i].as_str(),
+                "ha" | "hi" | "hu" | "hê" | "hô" | "hà" | "hì" | "khà"
+            );
+            let interjection = laugh_tok
+                || matches!(
+                    words[i].as_str(),
+                    "a" | "à" | "á" | "ơ" | "ư" | "không" | "khoan" | "đừng" | "đợi" | "ầm"
+                );
+            let sfx_ok = (words[i] == "ầm" && words.len() <= 4 && cleaned == cleaned.to_uppercase())
+                || short_sfx;
+            if run >= 3
+                && !(ja_has_triple && interjection)
+                && !(ja_has_laugh && laugh_tok)
+                && !sfx_ok
+            {
+                return true;
+            }
+        } else {
+            run = 1;
         }
-        for start in 0..=(words.len() - n * 4) {
-            let chunk = &words[start..start + n];
-            if (1..4).all(|k| &words[start + k * n..start + (k + 1) * n] == chunk) {
+    }
+
+    // Repeated 2-word phrases occurring 3+ times consecutively.
+    if words.len() >= 6 {
+        for start in 0..=(words.len() - 6) {
+            let chunk = &words[start..start + 2];
+            if (1..3).all(|k| &words[start + k * 2..start + (k + 1) * 2] == chunk) {
+                return true;
+            }
+        }
+    }
+
+    // Repeated 3-6 word phrases occurring 2+ times consecutively.
+    if !has_ja_dup_clause(ja) {
+        for n in 3..=6 {
+            if words.len() < n * 2 {
+                continue;
+            }
+            for start in 0..=(words.len() - n * 2) {
+                let chunk = &words[start..start + n];
+                if &words[start + n..start + n * 2] == chunk {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if words.len() >= 10 {
+        let unique: HashSet<&str> = words.iter().map(String::as_str).collect();
+        if (unique.len() as f64) / (words.len() as f64) < 0.42 {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub fn has_repetition_loop(text: &str) -> bool {
+    has_repetition_loop_for_source(text, "")
+}
+
+pub fn has_page_cross_bubble_repetition(
+    source: &[(String, String)],
+    tr_entries: &[(String, String)],
+) -> bool {
+    let mut seen: HashMap<String, HashSet<&str>> = HashMap::new();
+    for ((_, ja), (_, vi)) in source.iter().zip(tr_entries.iter()) {
+        let norm_vi = clean_vi_translation(vi).to_lowercase();
+        let norm_ja = ja.trim();
+        if norm_vi.chars().count() >= 6 && !norm_ja.is_empty() {
+            let entry = seen.entry(norm_vi).or_default();
+            entry.insert(norm_ja);
+            if entry.len() >= 3 {
                 return true;
             }
         }
@@ -328,7 +514,7 @@ pub fn validate_translation_full(
                 cjk_free = false;
                 errors.push(format!("cjk_han_leakage: {key}"));
             }
-            if has_repetition_loop(value) {
+            if has_repetition_loop_for_source(value, ja_text) {
                 repetition_free = false;
                 errors.push(format!("repetition_loop: {key}"));
             }
@@ -378,6 +564,11 @@ pub fn validate_translation_full(
                 echo_free = false;
                 errors.push(format!("echoed_previous_page: {echoed}/{}", source.len()));
             }
+        }
+
+        if has_page_cross_bubble_repetition(source, tr_entries) {
+            repetition_free = false;
+            errors.push("cross_bubble_repetition".to_owned());
         }
 
         if let Some(prev_pages) = previous_vi_pages

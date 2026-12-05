@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{Page, json_object, koharu_json_pretty, lilyzono_keys, remap_keys};
 
-pub const SYSTEM_KOHARU: &str = "Translate the manga text in each message into Vietnamese. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation. Use earlier pages for names, terms, tone, and forms of address. Keep the dialogue concise and preserve uncertainty.";
+pub const SYSTEM_KOHARU: &str = "Translate the manga text in each message into Vietnamese. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation. Use earlier pages for names, terms, tone, and forms of address. Keep the dialogue concise, preserve uncertainty, and never repeat words, syllables, or phrases in a loop.";
 pub const HISTORY_PAGES_KOHARU: usize = 2;
 pub const HISTORY_PAGES_LILYZONO: usize = 4;
 pub const HISTORY_CHARS_LILYZONO: usize = 4500;
@@ -94,8 +94,9 @@ pub fn system_for(
                 "Translate Japanese manga dialogue, narration and sound effects into natural Vietnamese.".to_owned(),
                 "Preserve meaning, tone, uncertainty and the numbered JSON keys. Use the reading order and earlier pages as context.".to_owned(),
                 "Keep each balloon concise. Use the provided forms of address and names exactly.".to_owned(),
-                "When the relationship is unclear, use neutral wording. Never invent a speaker, gender or relationship.".to_owned(),
-                "Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages.".to_owned(),
+                "When the relationship is unclear, use neutral wording or omit the subject naturally. Never invent a speaker, gender or relationship.".to_owned(),
+                "Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages; NEVER use stiff \"bạn\" for close peers/siblings, and resolve そっち/こっち by pronoun instead of literal \"bên đó/bên này\".".to_owned(),
+                "NEVER repeat the same word, syllable, or phrase in a loop; NEVER output identical translations for unrelated lines.".to_owned(),
             ];
             if panels.len() >= 2 {
                 let desc: Vec<String> = panels
@@ -138,7 +139,8 @@ pub fn teacher_system_for_distill(base_system: &str, sfx_hints: &[(String, Strin
          - Resolve omitted Japanese subjects (そっち/こっち) from earlier pages cleanly instead of literal 'bên đó'.\n\
          - Localize Japanese idioms and sentence-final particles (よ/ね/ぞ/じゃん/もん -> nhé/đấy/chứ/kìa/ấy chứ) naturally.\n\
          - NEVER transliterate Japanese SFX into romaji (e.g. never 'Ko-on', 'Doki', 'Gatan', 'Shiin'); localize into crisp Vietnamese comic SFX (BOONG, THÌNH THỊCH, CỘP, IM PHĂNG PHẮC).\n\
-         - Avoid stiff machine-translation calques ('bạn có ổn không', 'bạn của tôi') and keep every balloon concise."
+         - Avoid stiff machine-translation calques ('bạn có ổn không', 'bạn của tôi') and keep every balloon concise.\n\
+         - NEVER repeat the same word, syllable, or phrase in a loop; NEVER duplicate the same translation across unrelated bubbles."
             .to_owned(),
     ];
     if !sfx_hints.is_empty() {

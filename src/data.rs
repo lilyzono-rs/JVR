@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const BASE_MODEL: &str = "tencent/Hy-MT3-7B";
 pub const BASE_REVISION: &str = "769b1a2c00af445807aa1b623a43f21549b9feae";
 pub const BASE_MODEL_1_8B: &str = "tencent/Hy-MT3-1.8B";
+pub const BASE_MODEL_4B: &str = "Qwen/Qwen3-4B-Instruct-2507";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageChecks {
