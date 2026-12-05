@@ -93,7 +93,7 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/manga-ja-vi/blob/main/notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)
 
-1. Bấm **Open In Colab** (trên [notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb](notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)).
+1. Bấm **Open In Colab** (trên [notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb](notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb), hoặc tải trực tiếp tệp `.ipynb` lên Colab — notebook đã nhúng sẵn gói standalone nên chạy thẳng ngay cả khi repo ở chế độ private mà không cần `GH_TOKEN`).
 2. Chọn **Runtime → Change runtime type → `A100 GPU`** (~15–25 phút) hoặc **`L4 GPU`** (~25–40 phút). Notebook tự động train **native `bf16` LoRA** (không giảm chất lượng 4-bit).
 3. Nếu muốn tự đẩy lên Hugging Face Hub: thêm `HF_TOKEN` trong **Colab Secrets** (🔑) và điền `HF_REPO` ở ô Cấu hình.
 4. Nhấn **Runtime → Run all** (`Ctrl+F9`): tự khai thác thêm OPUS Nhật–Việt (tùy chọn) → **SFT** 3 phong cách (`koharu` + `lilyzono` + `jvr-v3` tiếng Việt) → **DPO** triệt lặp từ/trôi ngôi → đối chiếu **Base vs SFT vs SFT+DPO** → xuất **GGUF `Q4_K_M`** → sao lưu Google Drive & in sẵn cấu hình cho Lilyzono `browser-llm.ts`.
