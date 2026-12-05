@@ -290,13 +290,16 @@ pub fn format_ja_pronoun_cues(ja_lines: &[&str]) -> Option<String> {
         (&["お姉ちゃん", "姉さん", "姉貴", "お姉様"], "Gọi \"chị – em\" với người chị (お姉ちゃん/姉さん)"),
         (&["お兄ちゃん", "兄さん", "兄ちゃん", "兄貴", "お兄様"], "Gọi \"anh – em\" với người anh (お兄ちゃん/兄さん)"),
         (&["お義兄さん", "お義姉さん"], "Anh/chị dâu rể (お義兄さん/お義姉さん): xưng \"em – anh rể / chị dâu\""),
-        (&["先輩"], "Tiền bối (先輩): xưng hô \"anh / chị – em\""),
-        (&["先生", "師匠"], "Thầy/cô/sư phụ (先生/師匠): xưng \"em / trò / con – thầy / cô / sư phụ\""),
-        (&["お母さん", "母さん", "ママ", "お父さん", "父さん", "パパ"], "Gia đình: xưng \"con – mẹ / bố\""),
-        (&["おじいちゃん", "おばあちゃん"], "Ông bà: xưng \"cháu – ông / bà\""),
-        (&["おじさん", "おばさん"], "Cô chú bác: xưng \"cháu – chú / bác / cô\""),
+        (&["先輩"], "Đàn anh/đàn chị (先輩): gọi tự nhiên \"anh / chị\" (xưng \"em\"), KHÔNG dịch cứng \"Tiền bối\""),
+        (&["師匠"], "Sư phụ (師匠): PHẢI gọi \"sư phụ\", đệ tử xưng \"con / trò – sư phụ\", KHÔNG đổi thành \"thầy\""),
+        (&["先生"], "Thầy/cô giáo (先生): xưng \"em / trò / con – thầy / cô\""),
+        (&["お母さん", "母さん", "ママ", "お父さん", "父さん", "パパ"], "Gia đình: xưng \"con – mẹ / bố\", tránh \"tôi\""),
+        (&["おじいちゃん", "おばあちゃん"], "Ông bà: xưng \"cháu – ông / bà\", KHÔNG dùng \"tôi\""),
+        (&["おじさん", "おばさん"], "Cô/dì/chú/bác (おじさん/おばさん): gọi \"dì / cô / chú / bác\", tự xưng \"cháu\", KHÔNG dùng \"tôi\""),
+        (&["陛下"], "Hoàng đế/Quốc vương (陛下): PHẢI gọi \"bệ hạ\", bề tôi tự xưng \"thần\", đáp lệnh \"Tuân chỉ!\""),
+        (&["殿下"], "Hoàng tử/Công chúa (殿下): PHẢI gọi \"điện hạ\", tự xưng \"thần\""),
         (&["お嬢様", "若様", "旦那様"], "Chủ – tớ/quý tộc (お嬢様/若様/旦那様): \"tiểu thư / thiếu gia / lão gia – tôi / thần\""),
-        (&["陛下", "殿下", "姫様", "様"], "Tôn kính/quý tộc (陛下/殿下/様): \"thần / tôi – bệ hạ / điện hạ / công chúa / ngài\""),
+        (&["姫様", "様"], "Tôn kính/quý tộc (様): \"thần / tôi – công chúa / ngài\""),
         (&["お前", "てめえ", "貴様"], "Sắc thái suồng sã/gay gắt (お前/てめえ/貴様): dùng \"tao – mày\" hoặc \"ta – ngươi\", tránh \"bạn\""),
         (&["あいつ", "こいつ", "そいつ"], "Ngôi 3 thân mật/suồng sã (あいつ/こいつ): dịch theo vai vế người nói (\"cậu ấy / hắn / thằng đó / nhỏ đó\"), tránh dịch cứng \"anh ta / cô ta\""),
         (&["俺"], "Ngôi 1 nam thân mật/suồng sã (俺): \"tớ\", \"tao\", \"anh\" hoặc \"tôi\" tùy quan hệ"),
@@ -424,10 +427,13 @@ pub fn check_pronoun_drift(
         ));
     }
 
-    // 3. Detect abrupt shift from established register to stiff "bạn" or "tôi" without polite cue.
+    // 3. Detect abrupt shift from established register to stiff "bạn" or "tôi" without polite/cold cue.
     let has_polite_shift_cue = current_ja
         .iter()
-        .any(|j| j.contains("です") || j.contains("ます") || j.contains("あなた") || j.contains("君には"));
+        .any(|j| j.contains("です") || j.contains("ます") || j.contains("あなた") || j.contains("君には") || j.contains("結構です") || j.contains("もういい") || j.contains("他人行儀"));
+    let uses_standalone_toi = current_vi
+        .iter()
+        .any(|v| tokenize_vi_words(v).iter().any(|w| w == "tôi"));
     if dom_count >= 1
         && matches!(
             dominant,
@@ -443,7 +449,7 @@ pub fn check_pronoun_drift(
         )
         && !has_polite_shift_cue
         && !curr_regs.contains(&dominant)
-        && curr_regs.contains(&PronounRegister::ToiAnhChi)
+        && (curr_regs.contains(&PronounRegister::ToiAnhChi) || uses_standalone_toi)
     {
         return Some(format!(
             "pronoun_drift: shifted from `{}` to distant `tôi – bạn/anh/chị`",

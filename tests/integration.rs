@@ -826,6 +826,23 @@ fn jvr_v2_5_selfname_repair_sft_lock_and_synthetic_dpo_work() {
     assert_eq!(repair_vi_translation("Từ từ thôi!", ""), "Từ từ thôi!");
     assert_eq!(repair_vi_translation("Đ-Đâu phải!", ""), "Đ-Đâu phải!");
     assert_eq!(repair_vi_translation("Ha ha ha!", "ハハハ"), "Ha ha ha!");
+    assert!(has_repetition_loop("Thầy ơi, kiểu kiếm hôm nay của hôm nay thế nào vậy!"));
+    assert_eq!(
+        repair_vi_translation("Thầy ơi, kiểu kiếm hôm nay của hôm nay thế nào vậy!", ""),
+        "Thầy ơi, kiểu kiếm hôm nay thế nào vậy!"
+    );
+
+    let eng_leak_res = validate_translation_with_checks(
+        r#"{"1": "Sera, the Lam Khung Thạch should be sleeping deep inside this ruin."}"#,
+        &[("1".into(), "セラ、この遺跡の奥に蒼穹石が眠っているはずだ。".into())],
+        None,
+        None,
+        &[("蒼穹石".into(), "Lam Khung Thạch".into())],
+        None,
+        false,
+        true,
+    );
+    assert!(!eng_leak_res.ok && !eng_leak_res.translationese_free);
 
     // 4. SFT export injects [Active Pronoun Lock] & [Japanese Pronoun & Address Cues]
     let root = repo_root();

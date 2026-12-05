@@ -127,6 +127,12 @@ pub fn detect_romaji_sfx(vi: &str) -> Option<&'static str> {
 }
 
 pub fn detect_translationese<'a>(vi: &str, glossary: &[(String, String)]) -> Option<&'a str> {
+    const EN_FUNCTION_WORDS: &[&str] = &[
+        "the", "is", "are", "was", "were", "this", "that", "should", "would", "could", "seems",
+        "inside", "active", "strong", "with", "from", "have", "has", "been", "will", "your",
+        "they", "them", "their", "there", "here", "what", "where", "when", "which", "just",
+        "like", "but", "and", "for", "into", "about",
+    ];
     let lower = vi.to_lowercase();
     for &calque in MT_CALQUE_PHRASES {
         if lower.contains(calque) {
@@ -144,6 +150,16 @@ pub fn detect_translationese<'a>(vi: &str, glossary: &[(String, String)]) -> Opt
             .any(|(_, target)| !target.is_empty() && lower.contains(&target.to_lowercase()));
         if !mentions_glossary {
             return Some("unaccented_ascii_sentence");
+        }
+    }
+    let alpha_tokens = tokenize_vi_words(vi);
+    if alpha_tokens.len() >= 4 {
+        let en_hits = alpha_tokens
+            .iter()
+            .filter(|w| EN_FUNCTION_WORDS.contains(&w.as_str()))
+            .count();
+        if en_hits >= 2 {
+            return Some("english_leak");
         }
     }
     None
@@ -316,6 +332,19 @@ pub fn has_repetition_loop_for_source(vi: &str, ja: &str) -> bool {
         for start in 0..=(words.len() - 6) {
             let chunk = &words[start..start + 2];
             if (1..3).all(|k| &words[start + k * 2..start + (k + 1) * 2] == chunk) {
+                return true;
+            }
+        }
+    }
+
+    // Bridged 2-word near-repeats ("hôm nay của hôm nay").
+    const NEAR_CONNECTORS: &[&str] = &["của", "và", "là", "ở", "cho", "với", "trong", "đã", "đang"];
+    if words.len() >= 5 {
+        for start in 0..=(words.len() - 5) {
+            if NEAR_CONNECTORS.contains(&words[start + 2].as_str())
+                && words[start] == words[start + 3]
+                && words[start + 1] == words[start + 4]
+            {
                 return true;
             }
         }
@@ -556,6 +585,33 @@ pub fn repair_vi_translation(vi: &str, ja: &str) -> String {
                 }
             }
             i = j;
+        }
+        if !replaced {
+            break;
+        }
+    }
+
+    // Collapse bridged 2-word near-repeats ("hôm nay của hôm nay" -> "hôm nay").
+    const NEAR_CONNECTORS: &[&str] = &["của", "và", "là", "ở", "cho", "với", "trong", "đã", "đang"];
+    loop {
+        let spans = word_spans(&s);
+        let mut replaced = false;
+        if spans.len() >= 5 {
+            for i in 0..=(spans.len() - 5) {
+                if NEAR_CONNECTORS.contains(&spans[i + 2].lower.as_str())
+                    && spans[i].lower == spans[i + 3].lower
+                    && spans[i + 1].lower == spans[i + 4].lower
+                {
+                    let keep_end = spans[i + 1].end;
+                    let skip_end = spans[i + 4].end;
+                    let mut next_s = String::with_capacity(s.len());
+                    next_s.push_str(&s[..keep_end]);
+                    next_s.push_str(&s[skip_end..]);
+                    s = next_s;
+                    replaced = true;
+                    break;
+                }
+            }
         }
         if !replaced {
             break;
