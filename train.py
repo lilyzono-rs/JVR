@@ -1,4 +1,4 @@
-"""Run a 4-bit LoRA pilot or full dual-format SFT on Hy-MT3 / Qwen3-4B (JVR)."""
+"""Run native bf16 or 4-bit LoRA SFT & held-out evaluation on Qwen3-4B (JVR) / Hy-MT3."""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ import random
 import sys
 
 import torch
+import transformers
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, GenerationConfig
 
@@ -18,11 +19,14 @@ from manga_data import (
     BASE_REVISION,
     Page,
     ROOT,
+    all_curated_corpus,
+    check_corpus,
     format_ja_pronoun_cues,
     json_object,
     lilyzono_keys,
     prompt_for,
     read_corpus,
+    read_scenes,
     remap_keys,
     summarize_pronoun_lock,
     training_corpus,
@@ -30,18 +34,44 @@ from manga_data import (
 )
 
 
+def resolve_precision(requested="auto"):
+    """Select native bfloat16 LoRA on >=22 GiB GPUs (L4/A100) or NF4 QLoRA on smaller GPUs."""
+    props = torch.cuda.get_device_properties(0)
+    vram_gib = props.total_memory / (1024**3)
+    bf16_ok = torch.cuda.is_bf16_supported()
+    if requested == "bf16" or (requested == "auto" and vram_gib >= 22.0 and bf16_ok):
+        return "bf16", torch.bfloat16
+    return "nf4", (torch.bfloat16 if bf16_ok else torch.float16)
+
+
+def _dtype_kwarg(dtype):
+    ver = tuple(int(part) for part in transformers.__version__.split(".")[:2] if part.isdigit())
+    return {"dtype": dtype} if ver >= (4, 56) else {"torch_dtype": dtype}
+
+
 def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
     """Evaluate held-out scenes with the given generation function."""
     results = []
     exact = 0
     covered = 0
+    kana_free_pages = 0
+    cjk_free_pages = 0
+    repetition_free_pages = 0
+    english_free_pages = 0
+    romaji_free_pages = 0
+    glossary_hits = 0
+    glossary_total = 0
+    cue_hits = 0
+    cue_total = 0
+    use_b_keys = style in ("lilyzono", "jvr-v3")
+
     for scene in scenes:
         history = []
         prev_vi_pages = []
         prev_src = None
         prev_tr = None
         for index, page in enumerate(scene.pages, start=1):
-            if style == "lilyzono":
+            if use_b_keys:
                 keys = lilyzono_keys(len(page.ja))
                 source = remap_keys(page.ja, keys)
                 reference = remap_keys(page.vi, keys)
@@ -57,8 +87,9 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 glossary=scene.glossary,
                 sfx_keys=page.sfx_keys,
                 panels=page.panels,
+                lock_pronouns=lock_pronouns,
             )
-            if lock_pronouns:
+            if lock_pronouns and style != "jvr-v3":
                 if prev_vi_pages:
                     lock_hint = summarize_pronoun_lock(prev_vi_pages)
                     if lock_hint:
@@ -74,8 +105,24 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 previous_source=prev_src,
                 previous_translation=prev_tr,
                 glossary=scene.glossary,
+                checks=page.checks,
             )
             predicted = check["parsed"]
+            if check["kana_free"] and predicted is not None:
+                kana_free_pages += 1
+            if check["cjk_free"] and predicted is not None:
+                cjk_free_pages += 1
+            if check["repetition_free"] and predicted is not None:
+                repetition_free_pages += 1
+            if check["english_free"] and predicted is not None:
+                english_free_pages += 1
+            if check["romaji_free"] and predicted is not None:
+                romaji_free_pages += 1
+            glossary_hits += check["glossary_hits"]
+            glossary_total += check["glossary_total"]
+            cue_hits += check["cue_hits"]
+            cue_total += check["cue_total"]
+
             if predicted is not None:
                 history.append(Page(page.ja, remap_keys(predicted, list(page.ja.keys()))))
                 prev_vi_pages.append(list(predicted.values()))
@@ -89,21 +136,46 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 "reference": reference,
                 "prediction": predicted,
                 "errors": check["errors"],
+                "cue_hits": check["cue_hits"],
+                "cue_total": check["cue_total"],
                 "raw_if_invalid": raw if predicted is None else None,
             })
             print(f"[{style}] {scene.id}/{index}: {'valid' if check['ok'] else 'invalid'}", flush=True)
-    return {
-        "valid_pages": sum(r["prediction"] is not None for r in results),
+
+    cue_rate = round(100.0 * cue_hits / cue_total, 1) if cue_total else 100.0
+    valid_pages = sum(r["prediction"] is not None for r in results)
+    summary = {
+        "valid_pages": valid_pages,
         "pages": len(results),
         "balloons": sum(len(r["reference"]) for r in results),
         "covered_balloons": covered,
         "exact_reference_matches": exact,
+        "kana_free_pages": kana_free_pages,
+        "cjk_free_pages": cjk_free_pages,
+        "repetition_free_pages": repetition_free_pages,
+        "english_free_pages": english_free_pages,
+        "romaji_free_pages": romaji_free_pages,
+        "glossary_hits": glossary_hits,
+        "glossary_total": glossary_total,
+        "cue_hits": cue_hits,
+        "cue_total": cue_total,
+        "cue_rate": cue_rate,
         "results": results,
     }
+    print(
+        f"[{style}] summary: valid={valid_pages}/{len(results)}, "
+        f"cues={cue_hits}/{cue_total} ({cue_rate}%), "
+        f"glossary={glossary_hits}/{glossary_total}, "
+        f"rep_free={repetition_free_pages}/{len(results)}, "
+        f"en_free={english_free_pages}/{len(results)}, romaji_free={romaji_free_pages}/{len(results)}",
+        flush=True,
+    )
+    return summary
 
 
-def write_report(path, report):
-    with Path(path).open("x", encoding="utf-8", newline="\n") as output:
+def write_report(path, report, overwrite=False):
+    mode = "w" if overwrite else "x"
+    with Path(path).open(mode, encoding="utf-8", newline="\n") as output:
         json.dump(report, output, ensure_ascii=False, indent=2)
         output.write("\n")
 
@@ -116,7 +188,13 @@ def _model_cls_for(base_model):
     return AutoModelForCausalLM
 
 
-def load_base(model_dir, base_model=BASE_MODEL, base_revision=BASE_REVISION):
+def load_base(model_dir, base_model=BASE_MODEL, base_revision=BASE_REVISION, precision="auto"):
+    props = torch.cuda.get_device_properties(0)
+    if props.major >= 8:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    resolved_precision, compute_dtype = resolve_precision(precision)
     source = str(model_dir.resolve()) if model_dir else base_model
     options = {"local_files_only": True} if model_dir else {"revision": base_revision}
     weights = {}
@@ -142,29 +220,38 @@ def load_base(model_dir, base_model=BASE_MODEL, base_revision=BASE_REVISION):
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     model_cls = _model_cls_for(base_model)
-    model = model_cls.from_pretrained(
-        None if weights else source,
-        dtype=torch.bfloat16,
-        device_map={"": 0},
-        quantization_config=BitsAndBytesConfig(
+    load_kwargs = {
+        **_dtype_kwarg(compute_dtype),
+        "device_map": {"": 0},
+        **weights,
+        **options,
+    }
+    if resolved_precision == "nf4":
+        load_kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.bfloat16,
-        ),
-        **weights,
-        **options,
-    )
-    return model, tokenizer
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+    if model_cls is AutoModelForCausalLM and not weights:
+        load_kwargs["attn_implementation"] = "sdpa"
+
+    model = model_cls.from_pretrained(None if weights else source, **load_kwargs)
+    return model, tokenizer, resolved_precision, compute_dtype
 
 
 def chat_ids(tokenizer, messages):
-    return tokenizer.apply_chat_template(
+    raw = tokenizer.apply_chat_template(
         messages,
         tokenize=True,
         add_generation_prompt=messages[-1]["role"] == "user",
         return_dict=False,
     )
+    if isinstance(raw, dict) or hasattr(raw, "keys"):
+        raw = raw["input_ids"]
+    if raw and isinstance(raw[0], list):
+        raw = raw[0]
+    return list(raw)
 
 
 def _trim_history_to_fit(tokenizer, messages, max_length):
@@ -210,7 +297,12 @@ def sft_examples_from_jsonl(tokenizer, path, max_length, auto_truncate=False):
 
 
 def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_truncate=False, lock_pronouns=False):
-    styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
+    if style == "all":
+        styles = ("koharu", "lilyzono", "jvr-v3")
+    elif style == "mixed":
+        styles = ("koharu", "lilyzono")
+    else:
+        styles = (style,)
     samples = []
     for scene in scenes:
         for index, page in enumerate(scene.pages):
@@ -225,8 +317,9 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                     glossary=scene.glossary,
                     sfx_keys=page.sfx_keys,
                     panels=page.panels,
+                    lock_pronouns=lock_pronouns,
                 )
-                if lock_pronouns:
+                if lock_pronouns and current_style != "jvr-v3":
                     if prev_vi:
                         lock_hint = summarize_pronoun_lock(prev_vi)
                         if lock_hint:
@@ -236,7 +329,7 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                         prompt[0]["content"] += "\n\n" + cues
                 target_vi = (
                     remap_keys(page.vi, lilyzono_keys(len(page.vi)))
-                    if current_style == "lilyzono"
+                    if current_style in ("lilyzono", "jvr-v3")
                     else page.vi
                 )
                 messages = prompt + [{"role": "assistant", "content": json_object(target_vi)}]
@@ -422,11 +515,16 @@ def main():
     parser.add_argument("--model-dir", type=Path, help="Local copy of the pinned Hugging Face checkpoint")
     parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B, tencent/Hy-MT3-1.8B, or Qwen/Qwen3-4B-Instruct-2507)")
     parser.add_argument("--base-revision", default=BASE_REVISION, help="Model git revision or branch")
+    parser.add_argument("--precision", choices=("auto", "bf16", "nf4"), default="auto", help="Model precision: native bf16 on >=22 GiB GPUs or 4-bit NF4")
     parser.add_argument("--sft-train", type=Path, default=None, help="Pre-rendered ChatML SFT JSONL from `manga-ja-vi export-sft`")
+    parser.add_argument("--use-all-curated", action="store_true", help="Load all 110 curated train scenes & 25 held-out eval scenes")
+    parser.add_argument("--curated-repeat", type=int, default=1, help="Upsample factor for curated train scenes")
     parser.add_argument("--train-file", action="append", type=Path, help="Training scene JSONL (repeatable)")
     parser.add_argument("--eval-file", action="append", type=Path, help="Evaluation scene JSONL (repeatable)")
-    parser.add_argument("--style", choices=("koharu", "lilyzono", "mixed"), default="koharu")
+    parser.add_argument("--style", choices=("koharu", "lilyzono", "jvr-v3", "mixed", "all"), default="koharu")
+    parser.add_argument("--eval-style", choices=("auto", "koharu", "lilyzono", "jvr-v3"), default="auto")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--overwrite", action="store_true", help="Allow reusing an existing --output directory and overwriting reports")
     parser.add_argument("--steps", type=int, default=30)
     parser.add_argument("--epochs", type=float, default=None, help="Optional epoch count (overrides --steps)")
     parser.add_argument("--max-length", type=int, default=768)
@@ -438,7 +536,7 @@ def main():
     parser.add_argument("--lr-schedule", choices=("cosine", "constant"), default="cosine")
     parser.add_argument("--warmup-ratio", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=0.01)
-    parser.add_argument("--optimizer", choices=("paged_adamw_8bit", "adamw"), default="paged_adamw_8bit")
+    parser.add_argument("--optimizer", choices=("auto", "paged_adamw_8bit", "adamw"), default="auto")
     parser.add_argument("--lora-r", type=int, default=8)
     parser.add_argument("--lora-alpha", type=int, default=16)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
@@ -448,6 +546,7 @@ def main():
     parser.add_argument("--eval-every", type=int, default=0)
     parser.add_argument("--resume-adapter", type=Path, default=None)
     parser.add_argument("--skip-base-eval", action="store_true")
+    parser.add_argument("--eval-only", action="store_true", help="Evaluate the loaded --model-dir/--base-model without training")
     parser.add_argument("--seed", type=int, default=4126)
     parser.add_argument("--adapter", type=Path, help="Evaluate a saved adapter; skip training")
     args = parser.parse_args()
@@ -465,50 +564,102 @@ def main():
     if args.target_modules == "auto":
         args.target_modules = _default_target_modules(args.base_model)
 
-    if args.steps < 1 or args.max_length < 1 or args.learning_rate <= 0 or args.grad_accum < 1:
-        parser.error("Steps, max length, grad_accum, and learning rate must be positive")
+    if args.steps < 1 or args.max_length < 1 or args.learning_rate <= 0 or args.grad_accum < 1 or args.curated_repeat < 1:
+        parser.error("Steps, max length, grad_accum, curated_repeat, and learning rate must be positive")
     if args.epochs is not None and args.epochs <= 0:
         parser.error("Epochs must be positive")
     if not torch.cuda.is_available():
         parser.error("This pilot requires a CUDA GPU")
 
-    if args.train_file or args.eval_file:
+    if args.use_all_curated:
+        curated_train, curated_eval = all_curated_corpus()
+        extra_train = [scene for path in (args.train_file or []) for scene in read_scenes(path)]
+        heldout = [scene for path in args.eval_file for scene in read_scenes(path)] if args.eval_file else curated_eval
+        check_corpus(curated_train + extra_train, heldout)
+        train = curated_train * args.curated_repeat + extra_train
+    elif args.train_file or args.eval_file:
         train_files = args.train_file or [ROOT / "data/train.jsonl"]
         eval_files = args.eval_file or [ROOT / "data/eval.jsonl"]
-        train, heldout = read_corpus(train_files, eval_files)
+        train_base, heldout = read_corpus(train_files, eval_files)
+        train = train_base * args.curated_repeat
     else:
-        train, heldout = training_corpus()
+        train_base, heldout = training_corpus()
+        train = train_base * args.curated_repeat
 
-    eval_style = "lilyzono" if args.style == "lilyzono" else "koharu"
+    if args.eval_style == "auto":
+        if args.style in ("jvr-v3", "all"):
+            eval_style = "jvr-v3"
+        elif args.style == "lilyzono":
+            eval_style = "lilyzono"
+        else:
+            eval_style = "koharu"
+    else:
+        eval_style = args.eval_style
+
     target_modules = [m.strip() for m in args.target_modules.split(",") if m.strip()]
 
     torch.manual_seed(args.seed)
-    args.output.mkdir(parents=True, exist_ok=False)
-    base, tokenizer = load_base(args.model_dir, base_model=args.base_model, base_revision=args.base_revision)
+    args.output.mkdir(parents=True, exist_ok=args.overwrite)
+    base, tokenizer, resolved_precision, _ = load_base(
+        args.model_dir,
+        base_model=args.base_model,
+        base_revision=args.base_revision,
+        precision=args.precision,
+    )
+    resolved_optimizer = (
+        ("adamw" if resolved_precision == "bf16" else "paged_adamw_8bit")
+        if args.optimizer == "auto"
+        else args.optimizer
+    )
     provenance = {
         "base_model": args.base_model,
         "base_revision": args.base_revision,
-        "quantization": "NF4",
+        "quantization": resolved_precision.upper(),
         "style": args.style,
+        "eval_style": eval_style,
         "sft_train": str(args.sft_train) if args.sft_train else None,
-        "optimizer": args.optimizer,
+        "optimizer": resolved_optimizer,
     }
+    if args.eval_only:
+        write_report(
+            args.output / "eval-only.json",
+            {
+                **provenance,
+                **evaluate(
+                    heldout,
+                    generator(
+                        base,
+                        tokenizer,
+                        max_new_tokens=args.max_new_tokens,
+                        repetition_penalty=args.repetition_penalty,
+                    ),
+                    style=eval_style,
+                    lock_pronouns=args.lock_pronouns,
+                ),
+            },
+            overwrite=args.overwrite,
+        )
+        return
     if args.adapter is not None:
         model = PeftModel.from_pretrained(base, args.adapter)
-        write_report(args.output / "adapter-eval.json", {
-            **provenance,
-            **evaluate(
-                heldout,
-                generator(
-                    model,
-                    tokenizer,
-                    max_new_tokens=args.max_new_tokens,
-                    repetition_penalty=args.repetition_penalty,
+        write_report(
+            args.output / "adapter-eval.json",
+            {
+                **provenance,
+                **evaluate(
+                    heldout,
+                    generator(
+                        model,
+                        tokenizer,
+                        max_new_tokens=args.max_new_tokens,
+                        repetition_penalty=args.repetition_penalty,
+                    ),
+                    style=eval_style,
+                    lock_pronouns=args.lock_pronouns,
                 ),
-                style=eval_style,
-                lock_pronouns=args.lock_pronouns,
-            ),
-        })
+            },
+            overwrite=args.overwrite,
+        )
         return
 
     if args.sft_train is not None:
@@ -544,20 +695,24 @@ def main():
     )
 
     if not args.skip_base_eval:
-        write_report(args.output / "base-eval.json", {
-            **provenance,
-            **evaluate(
-                heldout,
-                generator(
-                    base,
-                    tokenizer,
-                    max_new_tokens=args.max_new_tokens,
-                    repetition_penalty=args.repetition_penalty,
+        write_report(
+            args.output / "base-eval.json",
+            {
+                **provenance,
+                **evaluate(
+                    heldout,
+                    generator(
+                        base,
+                        tokenizer,
+                        max_new_tokens=args.max_new_tokens,
+                        repetition_penalty=args.repetition_penalty,
+                    ),
+                    style=eval_style,
+                    lock_pronouns=args.lock_pronouns,
                 ),
-                style=eval_style,
-                lock_pronouns=args.lock_pronouns,
-            ),
-        })
+            },
+            overwrite=args.overwrite,
+        )
     model, losses, eval_history = train_adapter(
         base,
         samples,
@@ -577,45 +732,53 @@ def main():
         lr_schedule=args.lr_schedule,
         warmup_ratio=args.warmup_ratio,
         weight_decay=args.weight_decay,
-        optimizer_kind=args.optimizer,
+        optimizer_kind=resolved_optimizer,
     )
     config = model.peft_config["default"]
     config.base_model_name_or_path = args.base_model
     config.revision = args.base_revision
     model.save_pretrained(args.output / "adapter", safe_serialization=True)
-    write_report(args.output / "training.json", {
-        **provenance,
-        "samples": len(samples),
-        "steps": total_steps,
-        "seed": args.seed,
-        "max_length": args.max_length,
-        "learning_rate": args.learning_rate,
-        "lr_schedule": args.lr_schedule,
-        "warmup_ratio": args.warmup_ratio,
-        "weight_decay": args.weight_decay,
-        "lora_r": args.lora_r,
-        "lora_alpha": args.lora_alpha,
-        "lora_dropout": args.lora_dropout,
-        "target_modules": target_modules,
-        "grad_accum": args.grad_accum,
-        "loss_per_step": losses,
-        "eval_loss_history": eval_history,
-        "peak_allocated_gib": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
-    })
-    write_report(args.output / "adapter-eval.json", {
-        **provenance,
-        **evaluate(
-            heldout,
-            generator(
-                model,
-                tokenizer,
-                max_new_tokens=args.max_new_tokens,
-                repetition_penalty=args.repetition_penalty,
+    write_report(
+        args.output / "training.json",
+        {
+            **provenance,
+            "samples": len(samples),
+            "steps": total_steps,
+            "seed": args.seed,
+            "max_length": args.max_length,
+            "learning_rate": args.learning_rate,
+            "lr_schedule": args.lr_schedule,
+            "warmup_ratio": args.warmup_ratio,
+            "weight_decay": args.weight_decay,
+            "lora_r": args.lora_r,
+            "lora_alpha": args.lora_alpha,
+            "lora_dropout": args.lora_dropout,
+            "target_modules": target_modules,
+            "grad_accum": args.grad_accum,
+            "loss_per_step": losses,
+            "eval_loss_history": eval_history,
+            "peak_allocated_gib": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
+        },
+        overwrite=args.overwrite,
+    )
+    write_report(
+        args.output / "adapter-eval.json",
+        {
+            **provenance,
+            **evaluate(
+                heldout,
+                generator(
+                    model,
+                    tokenizer,
+                    max_new_tokens=args.max_new_tokens,
+                    repetition_penalty=args.repetition_penalty,
+                ),
+                style=eval_style,
+                lock_pronouns=args.lock_pronouns,
             ),
-            style=eval_style,
-            lock_pronouns=args.lock_pronouns,
-        ),
-    })
+        },
+        overwrite=args.overwrite,
+    )
 
 
 if __name__ == "__main__":

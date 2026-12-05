@@ -1,10 +1,12 @@
 """Page-level dialogue data, dual Koharu/Lilyzono prompts, and strict validators."""
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import json
 from pathlib import Path
 import random
 import re
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parent
@@ -30,6 +32,30 @@ FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNO
 CHAR_REPEAT_RE = re.compile(r"([^\W\d_])\1{5,}", re.UNICODE)
 NOSPACE_SYLLABLE_REPEAT_RE = re.compile(r"([^\W\d_]{2,4})\1{3,}", re.IGNORECASE | re.UNICODE)
 PHRASE_REPEAT_RE = re.compile(r"(\b\w+(?:\s+\w+){1,5}\b)(?:\s+\1){2,}", re.IGNORECASE)
+NEAR_REPEAT_CONNECTORS = {"của", "và", "là", "ở", "cho", "với", "trong", "đã", "đang"}
+ENGLISH_FUNCTION_WORDS = {
+    "the", "is", "are", "was", "were", "this", "that", "should", "would", "could",
+    "seems", "inside", "active", "strong", "with", "from", "have", "has", "been",
+    "will", "your", "they", "them", "their", "there", "here", "what", "where",
+    "when", "which", "just", "like", "but", "and", "for", "into", "about",
+}
+JVR_ROMAJI_STRETCHED_RE = re.compile(
+    r"^(?:ko[- ]?o+n|go[- ]?o+n|do[- ]?ki(?:[- ]?do[- ]?ki)?|ga[- ]?ta+n|sh+i+n|"
+    r"ba[- ]?ki+|za[- ]?za+|pa[- ]?chi+n|bu[- ]?wa+|fu[- ]?wa+|gi[- ]?ra+|"
+    r"zu[- ]?do+n|do[- ]?go+n|ba[- ]?ba+n|ki[- ]?ra+n|pi[- ]?ka+n|su[- ]?ta+n|"
+    r"po[- ]?ko+n|go[- ]?go+|gyo+)$",
+    re.IGNORECASE,
+)
+JVR_ROMAJI_DIALOGUE_LEAK_RE = re.compile(
+    r"(?<!\w)(?:yaba|kuso|shimatta|chotto|matte)(?!\w)",
+    re.IGNORECASE | re.UNICODE,
+)
+STRIP_SFX_EDGE_RE = re.compile(r"^[!！?？…・〜~。、\s]+|[!！?？…・〜~。、\s]+$")
+KANA_ONLY_CHARS_RE = re.compile(r"^[\u3041-\u3096\u30a1-\u30faーッ!！?？…・〜~\s]+$")
+VI_DIACRITICS_RE = re.compile(
+    r"[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +64,7 @@ class Page:
     vi: dict[str, str]
     sfx_keys: tuple[str, ...] = ()
     panels: tuple[tuple[str, ...], ...] = ()
+    checks: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -78,7 +105,7 @@ def unique_keys(pairs):
     return result
 
 
-def aligned_page(ja, vi, *, sfx=None, panels=None):
+def aligned_page(ja, vi, *, sfx=None, panels=None, checks=None):
     if not isinstance(ja, list) or not isinstance(vi, list) or not ja or len(ja) != len(vi):
         raise ValueError("Expected equal, nonempty Japanese and Vietnamese line arrays")
     if any(not isinstance(line, str) or not line.strip() for line in ja + vi):
@@ -104,11 +131,15 @@ def aligned_page(ja, vi, *, sfx=None, panels=None):
             groups.append(tuple(keys[i] for i in group))
         panel_groups = tuple(groups)
 
+    if checks is not None and not isinstance(checks, dict):
+        raise ValueError("checks must be a dict")
+
     return Page(
         dict(zip(keys, ja, strict=True)),
         dict(zip(keys, vi, strict=True)),
         sfx_keys=sfx_keys,
         panels=panel_groups,
+        checks=dict(checks) if checks else {},
     )
 
 
@@ -138,6 +169,7 @@ def read_scenes(path):
                         item["vi"],
                         sfx=item.get("sfx"),
                         panels=item.get("panels"),
+                        checks=item.get("checks"),
                     )
                     for item in record["pages"]
                 ]
@@ -194,7 +226,67 @@ def _map_key_refs(source_keys, target_keys, refs):
     return tuple(mapping[key] for key in refs if key in mapping)
 
 
-def system_for(style="koharu", *, guide="", glossary=None, sfx_keys=(), panels=()):
+@lru_cache(maxsize=1)
+def load_sfx_lexicon():
+    path = ROOT / "data/sfx_lexicon.json"
+    with path.open(encoding="utf-8") as handle:
+        data = json.load(handle)
+    exact = {}
+    stripped = {}
+    for entry in data.get("entries", []):
+        ja = entry["ja"]
+        exact[ja] = entry
+        key = STRIP_SFX_EDGE_RE.sub("", ja).rstrip("ッ")
+        if key not in stripped:
+            stripped[key] = entry
+    blacklist = set(data.get("romaji_blacklist", [])) | {
+        "yaba", "kuso", "nani", "chotto", "matte", "shimatta", "uso"
+    }
+    return {"exact": exact, "stripped": stripped, "romaji_blacklist": blacklist}
+
+
+def lookup_sfx_hints(source, sfx_keys=()):
+    lex = load_sfx_lexicon()
+    sfx_key_set = set(sfx_keys)
+    hints = []
+    seen = set()
+    for key, raw_ja in source.items():
+        ja = raw_ja.strip()
+        if not ja:
+            continue
+        is_short_kana = len(ja) <= 10 and not CJK_HAN_RE.search(ja) and bool(KANA_ONLY_CHARS_RE.match(ja))
+        if key not in sfx_key_set and not is_short_kana:
+            continue
+        stripped = STRIP_SFX_EDGE_RE.sub("", ja)
+        stripped_no_stop = stripped.rstrip("ッ")
+        entry = (
+            lex["exact"].get(ja)
+            or lex["exact"].get(stripped)
+            or lex["stripped"].get(stripped_no_stop)
+        )
+        if not entry:
+            continue
+        hint_key = (key, entry["ja"])
+        if hint_key in seen:
+            continue
+        seen.add(hint_key)
+        hints.append(f"- {key} ({ja}) → {entry['vi']} ({entry['nuance']})")
+        if len(hints) >= 12:
+            break
+    return hints
+
+
+def system_for(
+    style="koharu",
+    *,
+    guide="",
+    glossary=None,
+    sfx_keys=(),
+    panels=(),
+    sfx_hints=(),
+    pronoun_lock=(),
+    ja_cues=(),
+):
     glossary = glossary or {}
     if style == "koharu":
         parts = [SYSTEM]
@@ -236,6 +328,42 @@ def system_for(style="koharu", *, guide="", glossary=None, sfx_keys=(), panels=(
             lines.append("[Hard Constraint] Names, terms and forms of address:\n" + guide.strip())
         return "\n".join(lines)
 
+    if style == "jvr-v3":
+        lines = [
+            "Bạn là dịch giả manga Nhật → Việt (Vietnamese). Chỉ dịch đúng phần thoại/từ tượng thanh tiếng Nhật trong JSON hiện tại sang tiếng Việt tự nhiên, giữ nguyên khóa JSON.",
+            'TUYỆT ĐỐI không viết tiếng Anh, không chép hướng dẫn/tên mục vào lời thoại, không gắn đuôi -san/-kun/-chan/-sama vào bản dịch, và không phiên âm romaji như Yaba, Kuso, Doki, Ko-on, Shiin (dịch やばっ thành "Nguy rồi" / "Chết rồi").',
+            'Giữ xưng hô nhất quán theo ngữ cảnh và khung truyện (anh/chị/em, tớ/cậu, tao/mày, con/bố/mẹ, cháu/ông/bà, cháu/chú/bác/cô/dì, em/con – thầy/cô/sư phụ, thần – bệ hạ/điện hạ, tại hạ – các hạ, ta – ngươi); KHÔNG dùng "bạn" gượng gạo với người thân/bạn bè, đổi そっち/こっち thành ngôi nhân vật thay cho "bên đó".',
+            "Dịch ngắn gọn đúng bóng thoại; KHÔNG lặp từ, lặp âm hoặc lặp câu; dịch từ tượng thanh sang tiếng Việt (ĐOÀNG, RẦM, CẠCH, KÉT, THÌNH THỊCH, RÀO RÀO, XOẸT, VÚT, BỐP, LỘP CỘP, XÀO XẠC).",
+        ]
+        if len(panels) >= 2:
+            panel_desc = "; ".join(
+                f"Panel {idx}: {', '.join(group)}" for idx, group in enumerate(panels, start=1)
+            )
+            lines.append(f"Panel grouping (reading order): {panel_desc}")
+        if sfx_keys:
+            lines.append(
+                f"Khóa hiệu ứng âm thanh / chữ nền (SFX): {', '.join(sfx_keys)}. "
+                "Dịch thành tiếng động/chữ nền tiếng Việt ngắn gọn."
+            )
+        if sfx_hints:
+            lines.append("[JVR SFX Lexicon Hints]\n" + "\n".join(sfx_hints))
+        lines.append("Chỉ trả về DUY NHẤT một JSON object hợp lệ khớp đúng tất cả khóa đầu vào, không lời giải thích hay markdown.")
+        if pronoun_lock:
+            lines.append(
+                "[Active Pronoun Lock]\nGiữ đúng cặp xưng hô từ các trang trước:\n"
+                + "\n".join(f"- {pair}" for pair in pronoun_lock)
+            )
+        if ja_cues:
+            lines.append("[Japanese Pronoun & Address Cues]\n" + "\n".join(ja_cues))
+        if glossary:
+            lines.append(
+                "[Chapter recurring terms]\n"
+                + "\n".join(f"{ja_term} → {vi_term}" for ja_term, vi_term in glossary.items())
+            )
+        if guide.strip():
+            lines.append("[Ràng buộc xưng hô & thuật ngữ]:\n" + guide.strip())
+        return "\n".join(lines)
+
     raise ValueError(f"Unsupported prompt style: {style}")
 
 
@@ -250,6 +378,7 @@ def prompt_for(
     panels=(),
     history_pages=None,
     history_chars=HISTORY_CHARS_LILYZONO,
+    lock_pronouns=True,
 ):
     if style == "koharu":
         limit = HISTORY_PAGES if history_pages is None else history_pages
@@ -263,20 +392,44 @@ def prompt_for(
         messages.append({"role": "user", "content": json_object(source)})
         return messages
 
-    if style == "lilyzono":
+    if style in ("lilyzono", "jvr-v3"):
         limit = HISTORY_PAGES_LILYZONO if history_pages is None else history_pages
         src_keys = list(source.keys())
         b_keys = lilyzono_keys(len(src_keys))
+        mapped_source = remap_keys(source, b_keys)
         mapped_sfx = _map_key_refs(src_keys, b_keys, sfx_keys)
         mapped_panels = tuple(_map_key_refs(src_keys, b_keys, grp) for grp in panels)
         mapped_panels = tuple(grp for grp in mapped_panels if grp)
-        system = system_for(
-            "lilyzono",
-            guide=guide,
-            glossary=glossary,
-            sfx_keys=mapped_sfx,
-            panels=mapped_panels,
-        )
+        if style == "jvr-v3":
+            sfx_hints = lookup_sfx_hints(mapped_source, mapped_sfx)
+            pronoun_lock = (
+                summarize_jvr_v3_pronoun_lock([list(p.vi.values()) for p in history])
+                if lock_pronouns and history
+                else ()
+            )
+            ja_cues = (
+                format_jvr_v3_ja_cues(list(mapped_source.values()))
+                if lock_pronouns
+                else ()
+            )
+            system = system_for(
+                "jvr-v3",
+                guide=guide,
+                glossary=glossary,
+                sfx_keys=mapped_sfx,
+                panels=mapped_panels,
+                sfx_hints=sfx_hints,
+                pronoun_lock=pronoun_lock,
+                ja_cues=ja_cues,
+            )
+        else:
+            system = system_for(
+                "lilyzono",
+                guide=guide,
+                glossary=glossary,
+                sfx_keys=mapped_sfx,
+                panels=mapped_panels,
+            )
 
         turns = []
         total_chars = 0
@@ -294,7 +447,7 @@ def prompt_for(
         for prev_in, prev_out in turns:
             messages.append({"role": "user", "content": prev_in})
             messages.append({"role": "assistant", "content": prev_out})
-        messages.append({"role": "user", "content": json_object(remap_keys(source, b_keys))})
+        messages.append({"role": "user", "content": json_object(mapped_source)})
         return messages
 
     raise ValueError(f"Unsupported prompt style: {style}")
@@ -326,6 +479,13 @@ def has_repetition_loop(text):
                 return True
         else:
             run = 1
+    for i in range(len(words) - 4):
+        if (
+            words[i + 2] in NEAR_REPEAT_CONNECTORS
+            and words[i] == words[i + 3]
+            and words[i + 1] == words[i + 4]
+        ):
+            return True
     for size in range(3, 7):
         if len(words) < size * 2:
             continue
@@ -335,6 +495,33 @@ def has_repetition_loop(text):
     if len(words) >= 10 and (len(set(words)) / len(words)) < 0.42:
         return True
     return False
+
+
+def has_english_leak(text):
+    if not isinstance(text, str) or not text.strip():
+        return False
+    cleaned = " ".join(text.split()).strip()
+    words = [w.lower() for w in re.findall(r"[^\W\d_]+", cleaned, re.UNICODE)]
+    if len(words) < 4:
+        return False
+    if all(ord(ch) < 128 for ch in cleaned) and cleaned != cleaned.upper():
+        return True
+    en_hits = sum(1 for w in words if w in ENGLISH_FUNCTION_WORDS)
+    return en_hits >= 2
+
+
+def has_romaji_leak(text):
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if JVR_ROMAJI_DIALOGUE_LEAK_RE.search(text):
+        return True
+    normalized = text.strip().lower().strip("!?…~. ")
+    normalized = re.sub(r"\s+", " ", normalized)
+    normalized = re.sub(r"-+", "-", normalized)
+    if not normalized:
+        return False
+    lex = load_sfx_lexicon()
+    return normalized in lex["romaji_blacklist"] or bool(JVR_ROMAJI_STRETCHED_RE.match(normalized))
 
 
 def parse_translation(raw, source):
@@ -356,6 +543,7 @@ def validate_translation(
     previous_source=None,
     previous_translation=None,
     glossary=None,
+    checks=None,
     allow_fences=True,
 ):
     errors = []
@@ -390,9 +578,13 @@ def validate_translation(
     kana_free = True
     cjk_free = True
     repetition_free = True
+    english_free = True
+    romaji_free = True
     echo_free = True
     glossary_hits = 0
     glossary_total = 0
+    cue_hits = 0
+    cue_total = 0
 
     if parsed is not None:
         for key, value in parsed.items():
@@ -405,6 +597,12 @@ def validate_translation(
             if has_repetition_loop(value):
                 repetition_free = False
                 errors.append(f"repetition_loop: {key}")
+            if has_english_leak(value):
+                english_free = False
+                errors.append(f"english_leakage: {key}")
+            if has_romaji_leak(value):
+                romaji_free = False
+                errors.append(f"romaji_leakage: {key}")
 
         if previous_source and previous_translation:
             echoed = sum(
@@ -430,6 +628,19 @@ def validate_translation(
                     else:
                         warnings.append(f"glossary_miss: {key} ({ja_term} -> {vi_term})")
 
+        if checks:
+            joined = "\n".join(parsed.values()).casefold()
+            for group in checks.get("must_contain_any", ()):
+                if not group:
+                    continue
+                cue_total += 1
+                if any(term.casefold() in joined for term in group):
+                    cue_hits += 1
+            for forbidden in checks.get("must_not_contain", ()):
+                cue_total += 1
+                if forbidden.casefold() not in joined:
+                    cue_hits += 1
+
     return {
         "ok": parsed is not None and not errors,
         "parsed": parsed,
@@ -441,8 +652,12 @@ def validate_translation(
         "cjk_free": cjk_free,
         "echo_free": echo_free,
         "repetition_free": repetition_free,
+        "english_free": english_free,
+        "romaji_free": romaji_free,
         "glossary_hits": glossary_hits,
         "glossary_total": glossary_total,
+        "cue_hits": cue_hits,
+        "cue_total": cue_total,
     }
 
 
@@ -528,6 +743,29 @@ def _classify_page_registers(lines):
     return found
 
 
+_JVR_V3_JA_CUE_HINTS = (
+    (("お姉ちゃん", "姉さん", "姉貴", "お姉様"), 'Chị ruột (お姉ちゃん/姉さん): xưng nhất quán "chị – em" (KHÔNG dùng "tớ" hay "tôi")'),
+    (("お兄ちゃん", "兄さん", "兄ちゃん", "兄貴", "お兄様"), 'Anh ruột (お兄ちゃん/兄さん): xưng nhất quán "anh – em" (KHÔNG dùng "tớ" hay "tôi")'),
+    (("お義兄さん", "お義姉さん"), 'Anh/chị dâu rể (お義兄さん/お義姉さん): xưng "em – anh rể / chị dâu"'),
+    (("先輩",), 'Đàn anh/đàn chị (先輩): gọi tự nhiên "anh / chị" (xưng "em"), KHÔNG dịch cứng "Tiền bối"'),
+    (("師匠",), 'Sư phụ (師匠): PHẢI gọi "sư phụ", đệ tử xưng "con / trò – sư phụ", KHÔNG đổi thành "thầy"'),
+    (("先生",), 'Thầy/cô giáo (先生): xưng "em / con – thầy / cô"'),
+    (("お母さん", "母さん", "ママ", "お父さん", "父さん", "パパ"), 'Gia đình: xưng "con – mẹ / bố", tránh "tôi"'),
+    (("おじいちゃん", "おばあちゃん"), 'Ông bà: xưng "cháu – ông / bà", KHÔNG dùng "tôi"'),
+    (("おじさん", "おばさん"), 'Cô/dì/chú/bác (おじさん/おばさん): gọi "dì / cô / chú / bác", tự xưng "cháu", KHÔNG dùng "tôi"'),
+    (("陛下",), 'Hoàng đế/Quốc vương (陛下): PHẢI gọi "bệ hạ", bề tôi tự xưng "thần", đáp lệnh "Tuân chỉ!"'),
+    (("殿下",), 'Hoàng tử/Công chúa (殿下): PHẢI gọi "điện hạ", tự xưng "thần"'),
+    (("お嬢様", "若様", "旦那様"), 'Chủ – tớ/quý tộc (お嬢様/若様/旦那様): "tiểu thư / thiếu gia / lão gia – tôi / thần"'),
+    (("姫様", "様"), 'Tôn kính/quý tộc (様): "tôi / thần – tiểu thư / ngài / công chúa"'),
+    (("お前", "てめえ", "貴様"), 'Giọng cộc cằn/đối đầu (お前/てめえ/貴様): dùng "tao – mày" hoặc "ta – ngươi", tránh "bạn / cậu"'),
+    (("あいつ", "こいつ", "そいつ"), 'Ngôi 3 thân mật/suồng sã (あいつ/こいつ): dịch theo vai vế người nói ("cậu ấy / hắn / thằng đó / nhỏ đó"), tránh dịch cứng "anh ta / cô ta"'),
+    (("俺",), 'Ngôi 1 nam thân mật/suồng sã (俺): "tớ", "tao", "anh" hoặc "tôi" tùy quan hệ'),
+    (("僕",), 'Ngôi 1 nam nhẹ nhàng/lịch sự (僕): "tớ", "mình", "em" hoặc "tôi"'),
+    (("わし", "拙者", "余", "朕"), 'Ngôi 1 cổ phong/trưởng bối (わし/拙者/朕): "ta", "lão phu", "tại hạ", "trẫm"'),
+    (("そっち", "こっち"), 'そっち/こっち: đổi sang đại từ người đối diện ("chị / em / anh / cậu / cháu"), TUYỆT ĐỐI KHÔNG dịch "bên đó / bên này"'),
+)
+
+
 def summarize_pronoun_lock(prev_vi_pages):
     """Build [Active Pronoun Lock] hint matching Rust summarize_pronoun_lock."""
     recent = list(prev_vi_pages[-6:])
@@ -542,6 +780,20 @@ def summarize_pronoun_lock(prev_vi_pages):
     return f"[Active Pronoun Lock] Keep established Vietnamese register from earlier pages: {_REGISTER_LABELS[best]}"
 
 
+def summarize_jvr_v3_pronoun_lock(prev_vi_pages):
+    """Return top Vietnamese register labels for Lilyzono JVR v3 runtime lock."""
+    recent = list(prev_vi_pages[-6:])
+    counts = {}
+    for idx, page in enumerate(recent):
+        weight = 2 if idx + 2 >= len(recent) else 1
+        for reg in _classify_page_registers(page):
+            counts[reg] = counts.get(reg, 0) + weight
+    if not counts:
+        return []
+    ranked = sorted(counts, key=lambda reg: (counts[reg], 1 if reg != "toi-anh-chi" else 0), reverse=True)
+    return [_REGISTER_LABELS[reg] for reg in ranked[:4]]
+
+
 def format_ja_pronoun_cues(ja_lines):
     """Build [Japanese Pronoun & Address Cues] matching Rust format_ja_pronoun_cues."""
     hints = []
@@ -553,6 +805,17 @@ def format_ja_pronoun_cues(ja_lines):
     if not hints:
         return None
     return "[Japanese Pronoun & Address Cues]\n" + "\n".join(hints)
+
+
+def format_jvr_v3_ja_cues(ja_lines):
+    """Build bullet list matching Lilyzono JVR v3 detectJvrJaPronounCues."""
+    hints = []
+    for needles, desc in _JVR_V3_JA_CUE_HINTS:
+        if any(needle in line for needle in needles for line in ja_lines):
+            hints.append(f"- {desc}")
+            if len(hints) >= 8:
+                break
+    return hints
 
 
 def repair_vi_translation(text, ja=""):
@@ -586,7 +849,12 @@ def _replace_whole_ci(text, pattern, repl):
 
 def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126):
     """Generate anti-repetition & anti-pronoun-drift DPO pairs cleanly in Python."""
-    styles = ("koharu", "lilyzono") if style == "mixed" else (style,)
+    if style == "all":
+        styles = ("koharu", "lilyzono", "jvr-v3")
+    elif style == "mixed":
+        styles = ("koharu", "lilyzono")
+    else:
+        styles = (style,)
     rng = random.Random(seed)
     pairs = []
 
@@ -633,16 +901,20 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
             if non_sfx:
                 t_idx, t_val = max(non_sfx, key=lambda x: len(x[1]))
                 r_items = [list(item) for item in vi_items]
-                variant = (scene_idx + page_idx) % 3
+                variant = (scene_idx + page_idx) % 4
+                words_in_val = re.findall(r"[^\W\d_]+", t_val, re.UNICODE)
                 if variant == 0:
-                    w0 = re.findall(r"[^\W\d_]+", t_val, re.UNICODE)
-                    stutter = w0[0].lower() if w0 else "không"
+                    stutter = words_in_val[0].lower() if words_in_val else "không"
                     r_items[t_idx][1] = f"{stutter.capitalize()}, {stutter}, {stutter} {t_val}"
                 elif variant == 1:
                     core = t_val.rstrip(".!?… ").strip()
                     r_items[t_idx][1] = f"{core}, {core.lower()}, {t_val}"
-                else:
+                elif variant == 2:
                     r_items[t_idx][1] = f"{t_val} tôitôitôitôi"
+                else:
+                    bridge_pair = " ".join(words_in_val[:2]).lower() if len(words_in_val) >= 2 else "hôm nay"
+                    core = t_val.rstrip(".!?… ").strip()
+                    r_items[t_idx][1] = f"{core} {bridge_pair} của {bridge_pair}!"
                 repeat = ("repeat", dict(r_items))
 
             sfx_bad = None
@@ -655,6 +927,34 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                         sfx_bad = ("sfx", dict(s_items))
                         break
 
+            leak_bad = None
+            if non_sfx:
+                l_idx, l_val = non_sfx[0]
+                l_ja = ja_lines[l_idx]
+                l_items = [list(item) for item in vi_items]
+                if "先輩" in l_ja:
+                    mut = _replace_whole_ci(l_val, "anh", "tiền bối")
+                    mut = _replace_whole_ci(mut, "chị", "tiền bối")
+                    if mut != l_val:
+                        l_items[l_idx][1] = mut
+                        leak_bad = ("leak", dict(l_items))
+                elif "師匠" in l_ja:
+                    mut = _replace_whole_ci(l_val, "sư phụ", "thầy")
+                    if mut != l_val:
+                        l_items[l_idx][1] = mut
+                        leak_bad = ("leak", dict(l_items))
+                elif (scene_idx + page_idx) % 4 == 0:
+                    leak_mode = (scene_idx + page_idx) % 3
+                    if leak_mode == 0:
+                        l_items[l_idx][1] = f"Yaba, {l_val}"
+                    elif leak_mode == 1:
+                        l_items[l_idx][1] = "This should be active inside the scene right now."
+                    else:
+                        first_tok = re.findall(r"[^\W\d_]+", l_val, re.UNICODE)
+                        stem = first_tok[0] if first_tok else "Này"
+                        l_items[l_idx][1] = f"{stem}-san, {l_val}"
+                    leak_bad = ("leak", dict(l_items))
+
             for current_style in styles:
                 msgs = prompt_for(
                     page.ja,
@@ -664,8 +964,9 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                     glossary=scene.glossary,
                     sfx_keys=page.sfx_keys,
                     panels=page.panels,
+                    lock_pronouns=lock_pronouns,
                 )
-                if lock_pronouns:
+                if lock_pronouns and current_style != "jvr-v3":
                     if prev_vi:
                         lock_hint = summarize_pronoun_lock(prev_vi)
                         if lock_hint:
@@ -674,11 +975,11 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                     if cues:
                         msgs[0]["content"] += "\n\n" + cues
 
-                b_keys = lilyzono_keys(len(page.vi)) if current_style == "lilyzono" else None
+                b_keys = lilyzono_keys(len(page.vi)) if current_style in ("lilyzono", "jvr-v3") else None
                 chosen_obj = remap_keys(page.vi, b_keys) if b_keys else page.vi
                 chosen_str = json_object(chosen_obj)
 
-                for cand in (drift, repeat, sfx_bad):
+                for cand in (drift, repeat, sfx_bad, leak_bad):
                     if cand is None:
                         continue
                     kind, rej_dict = cand
@@ -696,6 +997,139 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
 
     rng.shuffle(pairs)
     return pairs
+
+
+def _clean_opus_line(raw):
+    trimmed = raw.strip()
+    if (
+        not trimmed
+        or "♪" in trimmed
+        or "♫" in trimmed
+        or (trimmed.startswith("[") and trimmed.endswith("]"))
+        or (trimmed.startswith("(") and trimmed.endswith(")"))
+    ):
+        return ""
+    text = re.sub(r"<[^>]+>", "", trimmed).strip()
+    if text.startswith("- "):
+        text = text[2:].lstrip()
+    return " ".join(text.split())
+
+
+def _is_clean_opus_pair(ja, vi):
+    if not (2 <= len(ja) <= 90 and 2 <= len(vi) <= 140):
+        return False
+    lower_all = f"{ja} {vi}".lower()
+    if "http://" in lower_all or "https://" in lower_all or "opensubtitles" in lower_all:
+        return False
+    if not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", ja):
+        return False
+    if KANA_RE.search(vi) or CJK_HAN_RE.search(vi):
+        return False
+    if not re.search(r"[^\W\d_]", vi, re.UNICODE):
+        return False
+    if len(vi) >= 12 and not VI_DIACRITICS_RE.search(vi):
+        return False
+    if has_repetition_loop(vi) or has_english_leak(vi) or has_romaji_leak(vi):
+        return False
+    return True
+
+
+def mine_opus_moses_zip(
+    zip_path,
+    output_jsonl,
+    *,
+    prefix="opus-sub24",
+    bubbles_per_page=3,
+    pages_per_scene=2,
+    max_scenes=400,
+    max_per_register=45,
+    existing_pages=None,
+    seed=4126,
+):
+    """Stream OPUS Moses *.ja/*.vi zip in pure Python, balance registers, dedup against eval/train, and write JSONL."""
+    existing = set(existing_pages or ())
+    pair_cap = max(1, max_per_register) * max(1, bubbles_per_page) * max(1, pages_per_scene)
+    buckets = {}
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        ja_name = next((n for n in names if n.endswith(".ja")), None)
+        vi_name = next((n for n in names if n.endswith(".vi")), None)
+        if not ja_name or not vi_name:
+            raise ValueError(f"Moses zip missing .ja/.vi entries: {zip_path}")
+        with zf.open(ja_name, "r") as fj, zf.open(vi_name, "r") as fv:
+            for raw_j, raw_v in zip(fj, fv):
+                ja = _clean_opus_line(raw_j.decode("utf-8", errors="ignore"))
+                vi = _clean_opus_line(raw_v.decode("utf-8", errors="ignore"))
+                if not _is_clean_opus_pair(ja, vi):
+                    continue
+                regs = _classify_page_registers([vi])
+                reg = next((r for r in regs if r != "toi-anh-chi"), regs[0]) if regs else "neutral"
+                bucket = buckets.setdefault(reg, [])
+                if len(bucket) < pair_cap:
+                    bucket.append((ja, vi))
+                if len(buckets) >= 10 and all(len(b) >= pair_cap for b in buckets.values()):
+                    break
+
+    rng = random.Random(seed)
+    per_reg_scenes = {}
+    for reg, pairs_list in buckets.items():
+        rng.shuffle(pairs_list)
+        pages = []
+        for idx in range(0, len(pairs_list) - bubbles_per_page + 1, bubbles_per_page):
+            chunk = pairs_list[idx : idx + bubbles_per_page]
+            ja_lines = [p[0] for p in chunk]
+            vi_lines = [p[1] for p in chunk]
+            key = tuple(ja_lines)
+            if key in existing:
+                continue
+            existing.add(key)
+            pages.append({"ja": ja_lines, "vi": vi_lines})
+        reg_scenes = []
+        guide = f"Giữ nhất quán xưng hô {_REGISTER_LABELS[reg]}." if reg in _REGISTER_LABELS else ""
+        for idx in range(0, len(pages), pages_per_scene):
+            page_chunk = pages[idx : idx + pages_per_scene]
+            if not page_chunk:
+                continue
+            reg_scenes.append({
+                "id": f"{prefix}-{reg}-{len(reg_scenes) + 1:04d}",
+                **({"guide": guide} if guide else {}),
+                "pages": page_chunk,
+            })
+            if len(reg_scenes) >= max_per_register:
+                break
+        if reg_scenes:
+            per_reg_scenes[reg] = reg_scenes
+
+    selected = []
+    reg_counts = {}
+    reg_keys = sorted(per_reg_scenes)
+    depth = 0
+    while len(selected) < max_scenes:
+        added_any = False
+        for reg in reg_keys:
+            if len(selected) >= max_scenes:
+                break
+            if depth < len(per_reg_scenes[reg]):
+                selected.append(per_reg_scenes[reg][depth])
+                reg_counts[reg] = reg_counts.get(reg, 0) + 1
+                added_any = True
+        if not added_any:
+            break
+        depth += 1
+
+    out_path = Path(output_jsonl)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8", newline="\n") as out:
+        for row in selected:
+            out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    return {
+        "scenes": len(selected),
+        "pages": sum(len(row["pages"]) for row in selected),
+        "register_counts": reg_counts,
+        "output": str(out_path),
+    }
 
 
 if __name__ == "__main__":

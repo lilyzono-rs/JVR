@@ -89,12 +89,21 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 - **Tạo tập DPO chống lặp từ & chống trôi xưng hô tự động:** `cargo run --release -- export-dpo --all --style mixed --output data/dpo/pairs.jsonl`
 - **Distill từ endpoint miễn phí có từ điển SFX & khóa xưng hô:** `cargo run --release -- distill path/to/raw_ja.jsonl --output data/distilled/distilled.jsonl --model <free-model-id> --rpm 10 --concurrency 2 --daily-limit 200`
 
-### 2. Huấn luyện trên Kaggle Miễn Phí (30 giờ GPU/tuần) & Xuất GGUF
+### 2. Google Colab Pro (A100 / L4) — 1-Click JVR v3 All-in-One *(Khuyên dùng)*
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/manga-ja-vi/blob/main/notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)
+
+1. Bấm **Open In Colab** (trên [notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb](notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)).
+2. Chọn **Runtime → Change runtime type → `A100 GPU`** (~15–25 phút) hoặc **`L4 GPU`** (~25–40 phút). Notebook tự động train **native `bf16` LoRA** (không giảm chất lượng 4-bit).
+3. Nếu muốn tự đẩy lên Hugging Face Hub: thêm `HF_TOKEN` trong **Colab Secrets** (🔑) và điền `HF_REPO` ở ô Cấu hình.
+4. Nhấn **Runtime → Run all** (`Ctrl+F9`): tự khai thác thêm OPUS Nhật–Việt (tùy chọn) → **SFT** 3 phong cách (`koharu` + `lilyzono` + `jvr-v3` tiếng Việt) → **DPO** triệt lặp từ/trôi ngôi → đối chiếu **Base vs SFT vs SFT+DPO** → xuất **GGUF `Q4_K_M`** → sao lưu Google Drive & in sẵn cấu hình cho Lilyzono `browser-llm.ts`.
+
+### 3. Huấn luyện trên Kaggle Miễn Phí (30 giờ GPU/tuần) & Xuất GGUF
 
 - Mở [notebooks/01_train_hymt3_kaggle.ipynb](notebooks/01_train_hymt3_kaggle.ipynb) trên Kaggle (GPU T4) hoặc Google Colab để fine-tune QLoRA 4-bit (`Hy-MT3 1.8B` cho trình duyệt `wllama 4` hoặc `Hy-MT3 7B` cho Koharu/CLI), tự lưu `adapter-best`, gộp trọng số và xuất GGUF (`Q4_K_M`, `Q8_0`) lên Hugging Face.
 - Mở [notebooks/02_dpo_refine_kaggle.ipynb](notebooks/02_dpo_refine_kaggle.ipynb) để chạy tinh chỉnh DPO từ các cặp sửa tay `.lzp`.
 
-### 3. Fine-tune LoRA trên máy Windows (RTX 8 GB VRAM)
+### 4. Fine-tune LoRA trên máy Windows (RTX 8 GB VRAM)
 
 Dùng `--optimizer paged_adamw_8bit` và `--auto-truncate-history` để tối ưu VRAM trên RTX 4060 8 GB:
 

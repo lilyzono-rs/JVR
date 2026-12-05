@@ -685,11 +685,15 @@ fn corpus_distill_retry_feedback_and_gguf_commands_work() {
 #[test]
 fn notebooks_docs_and_integrations_are_valid() {
     let root = repo_root();
-    for nb_name in ["01_train_hymt3_kaggle.ipynb", "02_dpo_refine_kaggle.ipynb"] {
+    for (nb_name, min_cells) in [
+        ("01_train_hymt3_kaggle.ipynb", 5usize),
+        ("02_dpo_refine_kaggle.ipynb", 3usize),
+        ("03_colab_pro_jvr_v3_all_in_one.ipynb", 8usize),
+    ] {
         let content = std::fs::read_to_string(root.join("notebooks").join(nb_name)).unwrap();
         let val: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(val["nbformat"], 4);
-        assert!(!val["cells"].as_array().unwrap().is_empty());
+        assert_eq!(val["nbformat"], 4, "{nb_name}");
+        assert!(val["cells"].as_array().unwrap().len() >= min_cells, "{nb_name}");
     }
     assert!(root.join("docs/koharu-lilyzono-contract.md").exists());
     assert!(root.join("docs/vietnamese-translation-guide.md").exists());
@@ -914,4 +918,159 @@ print("py-ok", len(train), len(ev), len(pairs))
             .unwrap();
         assert!(out.status.success(), "python check failed: {}", String::from_utf8_lossy(&out.stderr));
     }
+}
+
+#[test]
+fn jvr_v3_colab_pro_python_pipeline_works() {
+    let Ok(py_check) = Command::new("python").arg("--version").output() else {
+        return;
+    };
+    if !py_check.status.success() {
+        return;
+    }
+    let root = repo_root();
+    let dir = TempDir::new();
+    let zip_path = dir.path().join("mock-opus.zip");
+    let opus_out = dir.path().join("opus_out.jsonl");
+
+    let ja_lines = [
+        "お姉ちゃん、大丈夫？",
+        "うん、平気だよ。",
+        "♪ テストの歌",
+        "てめえ、何見てんだよ！",
+        "うるせえ、黙れ！",
+        "すごいな！",
+    ]
+    .join("\n");
+    let vi_lines = [
+        "Chị ơi, chị ổn không ạ?",
+        "Ừ, chị không sao đâu em.",
+        "♪ Bài hát thử nghiệm",
+        "Mày nhìn cái quái gì thế hả!",
+        "Im đi, tao không muốn nghe!",
+        "Tuyệt vời quá!",
+    ]
+    .join("\n");
+
+    let file = File::create(&zip_path).unwrap();
+    let mut writer = ZipWriter::new(file);
+    writer.start_file("Mock.ja-vi.ja", SimpleFileOptions::default()).unwrap();
+    writer.write_all(ja_lines.as_bytes()).unwrap();
+    writer.start_file("Mock.ja-vi.vi", SimpleFileOptions::default()).unwrap();
+    writer.write_all(vi_lines.as_bytes()).unwrap();
+    writer.finish().unwrap();
+
+    let py_compile = Command::new("python")
+        .current_dir(&root)
+        .args(["-m", "py_compile", "manga_data.py", "train.py"])
+        .output()
+        .unwrap();
+    assert!(
+        py_compile.status.success(),
+        "py_compile failed: {}",
+        String::from_utf8_lossy(&py_compile.stderr)
+    );
+
+    let py_script = r#"
+import sys
+from manga_data import (
+    Page,
+    mine_opus_moses_zip,
+    prompt_for,
+    read_scenes,
+    synthesize_dpo_pairs,
+    validate_translation,
+    all_curated_corpus,
+)
+
+zip_path, opus_out = sys.argv[1], sys.argv[2]
+p1 = Page({"1": "お姉ちゃん、大丈夫？"}, {"1": "Chị ơi, chị ổn không?"})
+p2 = Page(
+    {"1": "ゴーン", "2": "蒼穹石だ"},
+    {"1": "BOONG", "2": "Là Lam Khung Thạch đấy"},
+    sfx_keys=("1",),
+    panels=(("1",), ("2",)),
+    checks={"must_contain_any": [["BOONG", "Lam Khung Thạch"]], "must_not_contain": ["Ko-on"]},
+)
+
+msgs = prompt_for(
+    p2.ja,
+    [p1],
+    style="jvr-v3",
+    guide="Chị - em",
+    glossary={"蒼穹石": "Lam Khung Thạch"},
+    sfx_keys=p2.sfx_keys,
+    panels=p2.panels,
+    lock_pronouns=True,
+)
+sys_txt = msgs[0]["content"]
+assert "Bạn là dịch giả manga Nhật → Việt" in sys_txt
+assert "[JVR SFX Lexicon Hints]" in sys_txt
+assert "BOONG" in sys_txt
+assert "[Active Pronoun Lock]" in sys_txt
+assert "[Chapter recurring terms]" in sys_txt
+assert "[Ràng buộc xưng hô & thuật ngữ]" in sys_txt
+assert '"B001"' in msgs[-1]["content"]
+
+ok_res = validate_translation(
+    '{"B001":"BOONG","B002":"Là Lam Khung Thạch"}',
+    {"B001": "ゴーン", "B002": "蒼穹石だ"},
+    glossary={"蒼穹石": "Lam Khung Thạch"},
+    checks=p2.checks,
+)
+assert ok_res["ok"] and ok_res["english_free"] and ok_res["romaji_free"]
+assert ok_res["cue_hits"] == 2 and ok_res["cue_total"] == 2
+
+bad_rep = validate_translation(
+    '{"B001":"BOONG","B002":"Thầy ơi kiểu kiếm hôm nay của hôm nay thế nào"}',
+    {"B001": "ゴーン", "B002": "蒼穹石だ"},
+)
+assert not bad_rep["ok"] and not bad_rep["repetition_free"]
+
+bad_en = validate_translation(
+    '{"B001":"BOONG","B002":"The Lam Khung Thạch should be active inside here."}',
+    {"B001": "ゴーン", "B002": "蒼穹石だ"},
+)
+assert not bad_en["ok"] and not bad_en["english_free"]
+
+bad_rom = validate_translation(
+    '{"B001":"Ko-on","B002":"Yaba, nguy rồi!"}',
+    {"B001": "ゴーン", "B002": "蒼穹石だ"},
+)
+assert not bad_rom["ok"] and not bad_rom["romaji_free"]
+
+train, _ = all_curated_corpus()
+pairs = synthesize_dpo_pairs(train[:4], style="all", lock_pronouns=True, seed=4126)
+styles_seen = {p["style"] for p in pairs}
+assert styles_seen == {"koharu", "lilyzono", "jvr-v3"}, styles_seen
+
+stats = mine_opus_moses_zip(
+    zip_path,
+    opus_out,
+    bubbles_per_page=2,
+    pages_per_scene=1,
+    max_scenes=10,
+    max_per_register=5,
+    existing_pages={("うん、平気だよ。", "てめえ、何見てんだよ！")},
+)
+assert stats["scenes"] >= 1
+mined = read_scenes(opus_out)
+assert len(mined) == stats["scenes"]
+print("jvr-v3-py-ok", len(pairs), stats["scenes"])
+"#;
+
+    let out = Command::new("python")
+        .current_dir(&root)
+        .arg("-c")
+        .arg(py_script)
+        .arg(&zip_path)
+        .arg(&opus_out)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "jvr-v3 python pipeline test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
