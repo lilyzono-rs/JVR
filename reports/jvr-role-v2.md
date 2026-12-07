@@ -34,3 +34,5 @@ Open [the Role V2 notebook](../notebooks/04_colab_pro_jvr_role_v2.ipynb) and use
 The default paths are `MyDrive/JVR-v3-Colab/jvr_role_v2.py` and `MyDrive/JVR-v3-Colab/corpus-v2-bundle.json`. The bundle contains `system_prompt`, `train`, `valid`, `test`, `extra_test`, `test_oracle_roles`, `general_train` and `general_eval`. Keep the original JVR v3 GGUF at its usual Drive path so the trainer can verify its SHA-256 and reproduce the baseline.
 
 The trainer writes metrics, per-example comparisons and checkpoints to `MyDrive/JVR-v3-Colab/Ice-Princess-Vai-Hoi-Thoai/v2-<timestamp>`. The corpus and per-example records are kept in private experiment storage.
+
+See [the local follow-up report](jvr-role-local.md) for the Role V3 adapter and image-assisted translation results.
