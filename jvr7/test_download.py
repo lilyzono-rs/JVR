@@ -53,8 +53,8 @@ class _MockRangeServer:
 class DownloadTests(unittest.TestCase):
     def test_load_spec(self):
         spec = download_model.load_spec()
-        self.assertEqual(spec['repo'], 'unsloth/gemma-4-26B-A4B-it-GGUF')
-        self.assertEqual(spec['revision'], 'c099eb48e663fd284577b04978a94ffccb261841')
+        self.assertEqual(spec['repo'], 'surinatheworld/JVR')
+        self.assertEqual(spec['revision'], 'e5167e5aec341e13883a89b2c84c8891be22680c')
         self.assertEqual(spec['filename'], 'gemma-4-26B-A4B-it-UD-Q4_K_M.gguf')
         self.assertEqual(spec['bytes'], 16947541728)
         sums = (download_model.ROOT / 'release' / 'SHA256SUMS.txt').read_text(encoding='utf-8')

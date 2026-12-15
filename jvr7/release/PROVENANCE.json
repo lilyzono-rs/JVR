@@ -2,8 +2,10 @@
   "source_model": "google/gemma-4-26B-A4B-it",
   "source_revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
   "quantization": {
-    "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+    "repo": "surinatheworld/JVR",
+    "revision": "e5167e5aec341e13883a89b2c84c8891be22680c",
+    "upstream_repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+    "upstream_revision": "c099eb48e663fd284577b04978a94ffccb261841",
     "filename": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
     "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
     "bytes": 16947541728
