@@ -1,1 +1,2 @@
 f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f  gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
+df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3  gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf

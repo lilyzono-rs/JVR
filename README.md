@@ -1,12 +1,19 @@
 # JVR — Model & Pipeline Chuyên Dịch Manga Nhật–Việt, Anh–Việt
 
-**JVR** là dự án model và công cụ chuyên dịch manga/comic từ **tiếng Nhật và tiếng Anh sang tiếng Việt**. JVR ưu tiên lời thoại tự nhiên, xưng hô đúng vai và tên riêng nhất quán. Repo gồm JVR‑7 chạy ngoại tuyến và pipeline huấn luyện Rust + PyTorch, với tích hợp dành cho [Koharu](https://github.com/koharu-rs/koharu) và [Lilyzono](https://github.com/lilyzono-rs/lilyzono).
+**Ngôn ngữ:** Tiếng Việt · [English](README.en.md)
 
-## JVR‑7 — Bản chạy ngoại tuyến
+**JVR** là dự án model và công cụ chuyên dịch manga/comic từ **tiếng Nhật và tiếng Anh sang tiếng Việt**. JVR ưu tiên lời thoại tự nhiên, xưng hô đúng vai và tên riêng nhất quán. Repo gồm JVR‑7 chạy ngoại tuyến và pipeline huấn luyện Rust + PyTorch, với tích hợp dành cho [Koharu](https://github.com/koharu-rs/koharu) và [Lilyzono](https://lilyzono.pages.dev/).
 
-JVR‑7 chạy một GGUF Gemma 4 26B cho cả **Nhật → Việt** (đã đo 160 bóng thoại) và **Anh → Việt** (đã dịch thử, chưa benchmark). Chọn ngôn ngữ trong ứng dụng hoặc truyền `--lang ja` / `--lang en` cho CLI. Không cần API hoặc AI biên tập bên ngoài khi dịch.
+## JVR‑7 — Bản chạy ngoại tuyến & web
 
-| Bộ thoại Nhật → Việt | Điểm JVR‑7 |
+JVR‑7 có hai phiên bản GGUF Gemma 4 trên [surinatheworld/JVR](https://huggingface.co/surinatheworld/JVR), hỗ trợ cả **Nhật → Việt** (đã đo 160 bóng thoại) và **Anh → Việt** (đã kiểm thử ngoại tuyến, chưa benchmark quy mô lớn). Chọn ngôn ngữ trong ứng dụng hoặc truyền `--lang ja` / `--lang en` cho CLI. Không cần API hoặc AI biên tập bên ngoài khi dịch.
+
+| Phiên bản | Dung lượng | RAM khuyến nghị | Điểm 160 bóng *(Nhật→Việt)* | Lệnh tải 1 bước |
+| --- | ---: | ---: | ---: | --- |
+| **JVR 7 Lite** (`Gemma 4 E4B QAT`) | **~4,2 GB** (`3,93 GiB`) | ≥ 8 GB | 6,06 / 10 *(6,25 bộ mới)* | `python jvr7/download_model.py --lite` |
+| **JVR 7** (`Gemma 4 26B A4B`) | **~15,8 GB** (`15,78 GiB`) | ≥ 24 GB | **8,25 / 10** *(8,75 bộ mới)* | `python jvr7/download_model.py` |
+
+| Bộ thoại Nhật → Việt *(JVR‑7 26B)* | Điểm |
 |---|---:|
 | `old40` | 8,75 |
 | `new40` | 8,00 |
@@ -14,9 +21,9 @@ JVR‑7 chạy một GGUF Gemma 4 26B cho cả **Nhật → Việt** (đã đo 1
 | **`unseen40` (bộ mới)** | **8,75** |
 | **Tổng 160 bóng** | **8,25/10** |
 
-Điểm do AI chấm ẩn tên, chưa phải chấm của dịch giả người thật và không áp dụng cho Anh → Việt.
+Điểm do AI chấm ẩn tên, chưa phải chấm của dịch giả người thật và không áp dụng cho Anh → Việt. Cả hai tệp GGUF là trọng số gốc lượng tử hóa từ Google ([`gemma-4-26B-A4B-it`](https://huggingface.co/google/gemma-4-26B-A4B-it), [`gemma-4-E4B-it`](https://huggingface.co/google/gemma-4-E4B-it)) và Unsloth ([`26B GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), [`E4B QAT GGUF`](https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF)).
 
-**Chạy nhanh:** Cài `llama-server`, chạy một lệnh tải tự động `python jvr7/download_model.py` (hoặc mở [Tai-Model-JVR-7.cmd](jvr7/Tai-Model-JVR-7.cmd) trên Windows) để tải JVR 7 GGUF từ [surinatheworld/JVR](https://huggingface.co/surinatheworld/JVR) (chuyển thể từ [unsloth/gemma-4-26B-A4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)), kiểm tra SHA‑256 và tạo sẵn `jvr7/release/default.json`. Sau đó mở [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) trên Windows, hoặc đưa văn bản qua stdin cho `python jvr7/runner.py --lang ja` / `--lang en`. Xem [hướng dẫn cài đặt](jvr7/README.md) và [báo cáo benchmark](reports/jvr-7-benchmark.md).
+**Chạy nhanh:** Cài `llama-server` hỗ trợ `gemma4`, chạy `python jvr7/download_model.py` (tải **JVR 7 ~15,8 GB**, hoặc thêm `--lite` để tải **JVR 7 Lite ~4,2 GB**, hoặc mở [Tai-Model-JVR-7.cmd](jvr7/Tai-Model-JVR-7.cmd) trên Windows) để tải GGUF từ [surinatheworld/JVR](https://huggingface.co/surinatheworld/JVR), kiểm tra SHA‑256 và tạo sẵn `jvr7/release/default.json`. Sau đó mở [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) trên Windows, hoặc đưa văn bản qua stdin cho `python jvr7/runner.py --lang ja` / `--lang en`. Xem [hướng dẫn cài đặt](jvr7/README.md) và [báo cáo benchmark](reports/jvr-7-benchmark.md).
 
 ## Pipeline huấn luyện Nhật → Việt
 
@@ -111,9 +118,9 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 
 ### 2. Google Colab Pro (A100 / L4) — 1-Click JVR v3 All-in-One *(Khuyên dùng)*
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/manga-ja-vi/blob/main/notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/JVR/blob/main/notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)
 
-1. Bấm **Open In Colab** (trên [notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb](notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb), hoặc tải trực tiếp tệp `.ipynb` lên Colab — notebook đã nhúng sẵn gói standalone nên chạy thẳng ngay cả khi repo ở chế độ private mà không cần `GH_TOKEN`).
+1. Bấm **Open In Colab** (trên [notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb](notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb), hoặc tải trực tiếp tệp `.ipynb` lên Colab — notebook đã nhúng sẵn gói standalone nên chạy thẳng kể cả khi chạy độc lập không cần clone repo).
 2. Chọn **Runtime → Change runtime type → `A100 GPU`** (~15–25 phút) hoặc **`L4 GPU`** (~25–40 phút). Notebook tự động train **native `bf16` LoRA** (không giảm chất lượng 4-bit).
 3. Nếu muốn tự đẩy lên Hugging Face Hub: thêm `HF_TOKEN` trong **Colab Secrets** (🔑) và điền `HF_REPO` ở ô Cấu hình.
 4. Nhấn **Runtime → Run all** (`Ctrl+F9`): tự khai thác thêm OPUS Nhật–Việt (tùy chọn) → **SFT** 3 phong cách (`koharu` + `lilyzono` + `jvr-v3` tiếng Việt) → **DPO** triệt lặp từ/trôi ngôi → đối chiếu **Base vs SFT vs SFT+DPO** → xuất **GGUF `Q4_K_M`** → sao lưu Google Drive & in sẵn cấu hình cho Lilyzono `browser-llm.ts`.
@@ -144,4 +151,11 @@ Có thể thay `--preset qwen3-4b` (JVR 4B) bằng `--preset hymt3-7b` hoặc `-
 ```powershell
 cargo test
 cargo run -- stats --all
+python -m unittest discover -s jvr7 -v
 ```
+
+---
+
+## Giấy phép (License)
+
+Mã nguồn và tài liệu trong repo phát hành theo giấy phép **Apache License 2.0** (xem [LICENSE](LICENSE)). Thông tin giấy phép và nguồn gốc trọng số JVR‑7 / JVR‑7 Lite xem thêm tại [jvr7/release/LICENSE.txt](jvr7/release/LICENSE.txt) và [jvr7/release/PROVENANCE.json](jvr7/release/PROVENANCE.json).

@@ -10,6 +10,43 @@
     "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
     "bytes": 16947541728
   },
+  "variants": {
+    "jvr_7": {
+      "source_model": "google/gemma-4-26B-A4B-it",
+      "source_revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
+      "repo": "surinatheworld/JVR",
+      "revision": "e5167e5aec341e13883a89b2c84c8891be22680c",
+      "upstream_repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "upstream_revision": "c099eb48e663fd284577b04978a94ffccb261841",
+      "filename": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+      "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+      "bytes": 16947541728,
+      "variant": "g4_think768",
+      "label": "JVR‑7 · Một GGUF ngoại tuyến",
+      "benchmark_ai_blind": {
+        "total160_think768": 8.25,
+        "unseen40_think768": 8.75,
+        "total160_fast": 7.40625
+      }
+    },
+    "jvr_7_lite": {
+      "source_model": "google/gemma-4-E4B-it",
+      "repo": "surinatheworld/JVR",
+      "revision": "92f7a49bcf7a7faa40a236ff6437900aad655590",
+      "upstream_repo": "unsloth/gemma-4-E4B-it-qat-GGUF",
+      "upstream_revision": "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
+      "filename": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+      "sha256": "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
+      "bytes": 4215695776,
+      "variant": "g4_fast",
+      "label": "JVR‑7 Lite · Một GGUF ngoại tuyến",
+      "benchmark_ai_blind": {
+        "total160_fast": 6.0625,
+        "total160_think768": 6.0625,
+        "unseen40_think768": 6.25
+      }
+    }
+  },
   "upstream_model_cards_license": "Apache-2.0",
   "embedded_license_field": "gemma",
   "license_note": "Both public model cards declare Apache-2.0. The unchanged GGUF uses the embedded legacy gemma label. This release references the installed GGUF; it does not redistribute weights.",

@@ -1,6 +1,6 @@
 # Hợp đồng Prompt & Tích hợp: Koharu + Lilyzono
 
-Tài liệu này mô tả chuẩn kỹ thuật chính xác để một model GGUF Nhật → Việt duy nhất chạy mượt trên cả **Koharu** (`koharu-rs/koharu`) và **Lilyzono** (`surinatheworld/lilyzono`).
+Tài liệu này mô tả chuẩn kỹ thuật chính xác để một model GGUF Nhật → Việt duy nhất chạy mượt trên cả **Koharu** (`koharu-rs/koharu`) và **Lilyzono** ([lilyzono.pages.dev](https://lilyzono.pages.dev/)).
 
 ## 1. So sánh hai runtime
 

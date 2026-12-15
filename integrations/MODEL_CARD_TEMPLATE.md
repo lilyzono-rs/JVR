@@ -15,9 +15,9 @@ tags:
 
 # Hy-MT3 Manga (Japanese -> Vietnamese)
 
-Fine-tuned **Hy-MT3** (`tencent/Hy-MT3-7B` / `tencent/Hy-MT3-1.8B`) LoRA/GGUF weights specialized for Japanese-to-Vietnamese manga dialogue, narration, and sound effects (SFX), trained with dual-format prompts compatible with both **[Koharu](https://github.com/koharu-rs/koharu)** and **[Lilyzono](https://github.com/surinatheworld/lilyzono)**.
+Fine-tuned **Hy-MT3** (`tencent/Hy-MT3-7B` / `tencent/Hy-MT3-1.8B`) LoRA/GGUF weights specialized for Japanese-to-Vietnamese manga dialogue, narration, and sound effects (SFX), trained with dual-format prompts compatible with both **[Koharu](https://github.com/koharu-rs/koharu)** and **[Lilyzono](https://lilyzono.pages.dev/)**.
 
-- Training & evaluation code: `https://github.com/lilyzono-rs/manga-ja-vi`
+- Training & evaluation code: `https://github.com/lilyzono-rs/JVR`
 - Prompt formats supported:
   - **Koharu**: 1-indexed zero-padded JSON keys (`"1"`, `"2"`, or `"01"`..`"12"`) with multi-page history
   - **Lilyzono**: `B001`, `B002`, ... keys with panel grouping, SFX key hints, and Vietnamese pronoun hard constraints

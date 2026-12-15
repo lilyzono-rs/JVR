@@ -60,6 +60,16 @@ class DownloadTests(unittest.TestCase):
         sums = (download_model.ROOT / 'release' / 'SHA256SUMS.txt').read_text(encoding='utf-8')
         self.assertIn(f"{spec['sha256']}  {spec['filename']}", sums)
 
+    def test_load_spec_lite(self):
+        spec = download_model.load_spec(lite=True)
+        self.assertEqual(spec['repo'], 'surinatheworld/JVR')
+        self.assertEqual(spec['revision'], '92f7a49bcf7a7faa40a236ff6437900aad655590')
+        self.assertEqual(spec['filename'], 'gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf')
+        self.assertEqual(spec['bytes'], 4215695776)
+        self.assertEqual(spec['variant'], 'g4_fast')
+        sums = (download_model.ROOT / 'release' / 'SHA256SUMS.txt').read_text(encoding='utf-8')
+        self.assertIn(f"{spec['sha256']}  {spec['filename']}", sums)
+
     def test_full_download_and_idempotent_skip(self):
         payload = b'GGUF-test-payload-' * 1200
         digest = hashlib.sha256(payload).hexdigest()
@@ -134,6 +144,8 @@ class DownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code = download_model.main(['--check', '--dir', tmp])
             self.assertEqual(code, 0)
+            lite_code = download_model.main(['--lite', '--check', '--dir', tmp])
+            self.assertEqual(lite_code, 0)
 
 
 if __name__ == '__main__':
