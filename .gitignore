@@ -12,4 +12,5 @@ outputs/
 .ipynb_checkpoints/
 /target/
 
+/jvr7/models/
 /jvr7/release/default.json

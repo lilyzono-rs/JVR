@@ -5,8 +5,14 @@ JVR‑7 dùng một GGUF Gemma 4 cho hai chiều dịch **Nhật → Việt** v�
 ## Cài đặt
 
 1. Cài Python 3.12 (kèm Tk cho cửa sổ Windows) và `llama-server` hỗ trợ `gemma4` (đã thử build 12919). Đưa `llama-server` vào `PATH`, hoặc đặt `JVR_LLAMA_SERVER` là đường dẫn tới chương trình đó.
-2. Tải `gemma-4-26B-A4B-it-UD-Q4_K_M.gguf` từ [bản Unsloth đã kiểm thử](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/tree/c099eb48e663fd284577b04978a94ffccb261841). Tệp ~15,78 GiB, không nằm trong repo. Xem [nguồn và SHA‑256](release/PROVENANCE.json). Đã thử trên Windows, RTX 4060 8 GiB + RAM 24 GB với `--cpu-moe`.
-3. Đặt GGUF trong `jvr7/models/`, hoặc đặt `JVR_MODEL` trỏ tới GGUF, hoặc sao chép [default.example.json](release/default.example.json) thành `release/default.json` và sửa trường `model`. Đường dẫn tương đối trong cấu hình tính từ thư mục `jvr7`.
+2. Tải đúng bản `gemma-4-26B-A4B-it-UD-Q4_K_M.gguf` (~15,78 GiB, không nằm trong repo) chỉ với 1 lệnh từ gốc repo:
+
+   ```powershell
+   python jvr7/download_model.py
+   ```
+
+   Hoặc mở [Tai-Model-JVR-7.cmd](Tai-Model-JVR-7.cmd) trên Windows. Script hỗ trợ tải tiếp nếu rớt mạng (HTTP Range), kiểm tra tự động mã băm [SHA256SUMS.txt](release/SHA256SUMS.txt) / [PROVENANCE.json](release/PROVENANCE.json) và tạo sẵn `release/default.json`. Các tùy chọn hữu ích: `--dir PATH` (chọn thư mục lưu), `--check` (xem link & mã băm), `--verify-only` (kiểm tra lại tệp đã tải).
+3. Nếu đã có GGUF ở thư mục khác, đặt `JVR_MODEL` trỏ tới GGUF đó, hoặc sao chép [default.example.json](release/default.example.json) thành `release/default.json` và sửa trường `model` (đường dẫn tương đối tính từ thư mục `jvr7`). Đã thử trên Windows, RTX 4060 8 GiB + RAM 24 GB với `--cpu-moe`.
 
 ## Dùng ứng dụng
 

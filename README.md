@@ -16,7 +16,7 @@ JVR‑7 chạy một GGUF Gemma 4 26B cho cả **Nhật → Việt** (đã đo 1
 
 Điểm do AI chấm ẩn tên, chưa phải chấm của dịch giả người thật và không áp dụng cho Anh → Việt.
 
-**Chạy nhanh:** Cài `llama-server`, tải [Gemma 4 26B UD‑Q4_K_M](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), rồi đặt `JVR_MODEL` là đường dẫn tới GGUF hoặc để tệp trong `jvr7/models/`. Mở [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) trên Windows, hoặc đưa văn bản qua stdin cho `python jvr7/runner.py --lang ja` / `--lang en`. Xem [hướng dẫn cài đặt](jvr7/README.md) và [báo cáo benchmark](reports/jvr-7-benchmark.md).
+**Chạy nhanh:** Cài `llama-server`, chạy một lệnh tải tự động `python jvr7/download_model.py` (hoặc mở [Tai-Model-JVR-7.cmd](jvr7/Tai-Model-JVR-7.cmd) trên Windows) để tải [Gemma 4 26B UD‑Q4_K_M](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), kiểm tra SHA‑256 và tạo sẵn `jvr7/release/default.json`. Sau đó mở [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) trên Windows, hoặc đưa văn bản qua stdin cho `python jvr7/runner.py --lang ja` / `--lang en`. Xem [hướng dẫn cài đặt](jvr7/README.md) và [báo cáo benchmark](reports/jvr-7-benchmark.md).
 
 ## Pipeline huấn luyện Nhật → Việt
 
