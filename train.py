@@ -15,10 +15,12 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BitsAn
 from manga_data import (
     BASE_MODEL,
     BASE_MODEL_1_8B,
+    BASE_MODEL_3B,
     BASE_MODEL_4B,
     BASE_REVISION,
     Page,
     ROOT,
+    all_bilingual_corpus,
     all_curated_corpus,
     check_corpus,
     format_ja_pronoun_cues,
@@ -63,9 +65,23 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
     glossary_total = 0
     cue_hits = 0
     cue_total = 0
+    by_lang = {}
     use_b_keys = style in ("lilyzono", "jvr-v3")
 
     for scene in scenes:
+        lang_bucket = by_lang.setdefault(
+            scene.lang,
+            {
+                "valid_pages": 0,
+                "pages": 0,
+                "cue_hits": 0,
+                "cue_total": 0,
+                "glossary_hits": 0,
+                "glossary_total": 0,
+                "english_free_pages": 0,
+                "repetition_free_pages": 0,
+            },
+        )
         history = []
         prev_vi_pages = []
         prev_src = None
@@ -83,6 +99,7 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 page.ja,
                 history,
                 style=style,
+                lang=scene.lang,
                 guide=scene.guide,
                 glossary=scene.glossary,
                 sfx_keys=page.sfx_keys,
@@ -94,9 +111,10 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                     lock_hint = summarize_pronoun_lock(prev_vi_pages)
                     if lock_hint:
                         msgs[0]["content"] += "\n\n" + lock_hint
-                cues = format_ja_pronoun_cues(list(page.ja.values()))
-                if cues:
-                    msgs[0]["content"] += "\n\n" + cues
+                if scene.lang == "ja":
+                    cues = format_ja_pronoun_cues(list(page.ja.values()))
+                    if cues:
+                        msgs[0]["content"] += "\n\n" + cues
 
             raw = generate(msgs)
             check = validate_translation(
@@ -108,20 +126,29 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 checks=page.checks,
             )
             predicted = check["parsed"]
+            lang_bucket["pages"] += 1
+            if predicted is not None:
+                lang_bucket["valid_pages"] += 1
             if check["kana_free"] and predicted is not None:
                 kana_free_pages += 1
             if check["cjk_free"] and predicted is not None:
                 cjk_free_pages += 1
             if check["repetition_free"] and predicted is not None:
                 repetition_free_pages += 1
+                lang_bucket["repetition_free_pages"] += 1
             if check["english_free"] and predicted is not None:
                 english_free_pages += 1
+                lang_bucket["english_free_pages"] += 1
             if check["romaji_free"] and predicted is not None:
                 romaji_free_pages += 1
             glossary_hits += check["glossary_hits"]
             glossary_total += check["glossary_total"]
             cue_hits += check["cue_hits"]
             cue_total += check["cue_total"]
+            lang_bucket["glossary_hits"] += check["glossary_hits"]
+            lang_bucket["glossary_total"] += check["glossary_total"]
+            lang_bucket["cue_hits"] += check["cue_hits"]
+            lang_bucket["cue_total"] += check["cue_total"]
 
             if predicted is not None:
                 history.append(Page(page.ja, remap_keys(predicted, list(page.ja.keys()))))
@@ -132,6 +159,7 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 exact += sum(predicted[k].strip() == ref for k, ref in reference.items())
             results.append({
                 "scene": scene.id,
+                "lang": scene.lang,
                 "page": index,
                 "reference": reference,
                 "prediction": predicted,
@@ -140,8 +168,10 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
                 "cue_total": check["cue_total"],
                 "raw_if_invalid": raw if predicted is None else None,
             })
-            print(f"[{style}] {scene.id}/{index}: {'valid' if check['ok'] else 'invalid'}", flush=True)
+            print(f"[{style}:{scene.lang}] {scene.id}/{index}: {'valid' if check['ok'] else 'invalid'}", flush=True)
 
+    for bucket in by_lang.values():
+        bucket["cue_rate"] = round(100.0 * bucket["cue_hits"] / bucket["cue_total"], 1) if bucket["cue_total"] else 100.0
     cue_rate = round(100.0 * cue_hits / cue_total, 1) if cue_total else 100.0
     valid_pages = sum(r["prediction"] is not None for r in results)
     summary = {
@@ -160,6 +190,7 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
         "cue_hits": cue_hits,
         "cue_total": cue_total,
         "cue_rate": cue_rate,
+        "by_lang": by_lang,
         "results": results,
     }
     print(
@@ -313,6 +344,7 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                     page.ja,
                     scene.pages[:index],
                     style=current_style,
+                    lang=scene.lang,
                     guide=scene.guide,
                     glossary=scene.glossary,
                     sfx_keys=page.sfx_keys,
@@ -324,9 +356,10 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                         lock_hint = summarize_pronoun_lock(prev_vi)
                         if lock_hint:
                             prompt[0]["content"] += "\n\n" + lock_hint
-                    cues = format_ja_pronoun_cues(ja_lines)
-                    if cues:
-                        prompt[0]["content"] += "\n\n" + cues
+                    if scene.lang == "ja":
+                        cues = format_ja_pronoun_cues(ja_lines)
+                        if cues:
+                            prompt[0]["content"] += "\n\n" + cues
                 target_vi = (
                     remap_keys(page.vi, lilyzono_keys(len(page.vi)))
                     if current_style in ("lilyzono", "jvr-v3")
@@ -511,13 +544,14 @@ def _default_target_modules(base_model):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", choices=("hymt3-7b", "hymt3-1.8b", "qwen3-4b", "jvr-4b"), default=None, help="Shortcut preset for base model & revision")
+    parser.add_argument("--preset", choices=("hymt3-7b", "hymt3-1.8b", "qwen2.5-3b", "jvr-mini", "qwen3-4b", "jvr-4b"), default=None, help="Shortcut preset for base model & revision")
     parser.add_argument("--model-dir", type=Path, help="Local copy of the pinned Hugging Face checkpoint")
-    parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. tencent/Hy-MT3-7B, tencent/Hy-MT3-1.8B, or Qwen/Qwen3-4B-Instruct-2507)")
+    parser.add_argument("--base-model", default=BASE_MODEL, help="Hugging Face model ID (e.g. Qwen/Qwen2.5-3B-Instruct, Qwen/Qwen3-4B-Instruct-2507, or tencent/Hy-MT3-7B)")
     parser.add_argument("--base-revision", default=BASE_REVISION, help="Model git revision or branch")
     parser.add_argument("--precision", choices=("auto", "bf16", "nf4"), default="auto", help="Model precision: native bf16 on >=22 GiB GPUs or 4-bit NF4")
     parser.add_argument("--sft-train", type=Path, default=None, help="Pre-rendered ChatML SFT JSONL from `manga-ja-vi export-sft`")
-    parser.add_argument("--use-all-curated", action="store_true", help="Load all 110 curated train scenes & 25 held-out eval scenes")
+    parser.add_argument("--use-all-curated", action="store_true", help="Load all 110 curated JA train scenes & 25 held-out JA eval scenes")
+    parser.add_argument("--bilingual", action="store_true", help="Load all curated JA->VI and EN->VI train & held-out eval scenes")
     parser.add_argument("--curated-repeat", type=int, default=1, help="Upsample factor for curated train scenes")
     parser.add_argument("--train-file", action="append", type=Path, help="Training scene JSONL (repeatable)")
     parser.add_argument("--eval-file", action="append", type=Path, help="Evaluation scene JSONL (repeatable)")
@@ -554,6 +588,9 @@ def main():
     if args.preset == "hymt3-1.8b":
         args.base_model = BASE_MODEL_1_8B
         args.base_revision = "main"
+    elif args.preset in ("qwen2.5-3b", "jvr-mini"):
+        args.base_model = BASE_MODEL_3B
+        args.base_revision = "main"
     elif args.preset in ("qwen3-4b", "jvr-4b"):
         args.base_model = BASE_MODEL_4B
         args.base_revision = "main"
@@ -571,7 +608,13 @@ def main():
     if not torch.cuda.is_available():
         parser.error("This pilot requires a CUDA GPU")
 
-    if args.use_all_curated:
+    if args.bilingual:
+        curated_train, curated_eval = all_bilingual_corpus()
+        extra_train = [scene for path in (args.train_file or []) for scene in read_scenes(path)]
+        heldout = [scene for path in args.eval_file for scene in read_scenes(path)] if args.eval_file else curated_eval
+        check_corpus(curated_train + extra_train, heldout)
+        train = curated_train * args.curated_repeat + extra_train
+    elif args.use_all_curated:
         curated_train, curated_eval = all_curated_corpus()
         extra_train = [scene for path in (args.train_file or []) for scene in read_scenes(path)]
         heldout = [scene for path in args.eval_file for scene in read_scenes(path)] if args.eval_file else curated_eval

@@ -59,8 +59,10 @@ Besides the JVR‑7 Gemma runtime, this repo contains the full Rust + PyTorch to
   - `pronouns.rs`: 15-register Vietnamese pronoun classifier, 2x recent-page weighting, Japanese pronoun cue extraction, drift checks (`check_pronoun_drift`), and `--lock-pronouns`.
   - `validate.rs`: repetition detection, punctuation normalization, SFX romaji blacklisting, and strict JSON/tag validation.
   - `opus.rs`, `sft.rs`, `http.rs`: OPUS OpenSubtitles v2024 mining (`fetch-opus`), unified ChatML export (`export-sft`) for Koharu + Lilyzono, and async/keep-alive evaluation against local `llama-server`.
-- **Curated Data & Lexicon (`data/`)**: 110 training scenes + 25 eval scenes across 5 training files and 2 eval splits, plus [data/sfx_lexicon.json](data/sfx_lexicon.json) and [docs/vietnamese-translation-guide.md](docs/vietnamese-translation-guide.md).
-- **Training Layer (`train.py`, `windows_checkpoint.py`, `notebooks/`)**: 4-bit NF4 QLoRA and native `bf16` SFT/DPO workflows for local RTX 8 GB GPUs, Kaggle, or Google Colab. See [docs/koharu-lilyzono-contract.md](docs/koharu-lilyzono-contract.md) for the dual-protocol JSON specification.
+- **Curated Data & Lexicon (`data/`)**: 110 curated JA→VI training scenes + 25 JA→VI held-out eval scenes, plus 35 EN→VI training scenes (`data/train_en_vi.jsonl`) + 10 EN→VI held-out eval scenes (`data/eval_en_vi.jsonl`), [data/sfx_lexicon.json](data/sfx_lexicon.json), and [docs/vietnamese-translation-guide.md](docs/vietnamese-translation-guide.md).
+- **Training Layer (`train.py`, `windows_checkpoint.py`, `scripts/distill_from_jvr7.py`, `notebooks/`)**:
+  - **Compact Bilingual Model (`Qwen2.5-3B-Instruct`, ~1.9 GB `Q4_K_M`)**: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/JVR/blob/main/notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) — 1-click Colab/Kaggle notebook mining OPUS `ja-vi` + `en-vi`, training SFT + DPO on all 145 curated bilingual scenes, and exporting `Q4_K_M` GGUF, with optional teacher distillation via `scripts/distill_from_jvr7.py`.
+  - 4-bit NF4 QLoRA and native `bf16` SFT/DPO workflows for local RTX 8 GB GPUs, Kaggle, or Google Colab. See [docs/koharu-lilyzono-contract.md](docs/koharu-lilyzono-contract.md) for the dual-protocol JSON specification.
 
 ---
 
@@ -69,6 +71,7 @@ Besides the JVR‑7 Gemma runtime, this repo contains the full Rust + PyTorch to
 ```powershell
 cargo test
 cargo run -- stats --all
+python -m unittest discover -s tests -v
 python -m unittest discover -s jvr7 -v
 ```
 

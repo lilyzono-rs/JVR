@@ -13,10 +13,18 @@ ROOT = Path(__file__).resolve().parent
 BASE_MODEL = "tencent/Hy-MT3-7B"
 BASE_REVISION = "769b1a2c00af445807aa1b623a43f21549b9feae"
 BASE_MODEL_1_8B = "tencent/Hy-MT3-1.8B"
+BASE_MODEL_3B = "Qwen/Qwen2.5-3B-Instruct"
 BASE_MODEL_4B = "Qwen/Qwen3-4B-Instruct-2507"
 BASE_MODEL_4B_GGUF = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
 SYSTEM = (
     "Translate the manga text in each message into Vietnamese. Each message is a page's "
+    "texts as a JSON object, numbered in reading order: translate only the values, and "
+    "never alter the structure or the keys. Output only the translated JSON, without any "
+    "explanation. Use earlier pages for names, terms, tone, and forms of address. "
+    "Keep the dialogue concise, preserve uncertainty, and never repeat words, syllables, or phrases in a loop."
+)
+SYSTEM_EN = (
+    "Translate the English manga/comic text in each message into natural Vietnamese. Each message is a page's "
     "texts as a JSON object, numbered in reading order: translate only the values, and "
     "never alter the structure or the keys. Output only the translated JSON, without any "
     "explanation. Use earlier pages for names, terms, tone, and forms of address. "
@@ -73,6 +81,7 @@ class Scene:
     pages: list[Page]
     guide: str = ""
     glossary: dict[str, str] = field(default_factory=dict)
+    lang: str = "ja"
 
 
 def koharu_keys(count: int) -> list[str]:
@@ -157,27 +166,32 @@ def read_scenes(path):
                 guide = record.get("guide", "")
                 if not isinstance(guide, str):
                     raise ValueError("guide must be a string")
+                lang = record.get("lang", "ja")
+                if lang not in ("ja", "en"):
+                    raise ValueError(f"Unsupported scene lang: {lang}")
                 glossary = record.get("glossary", {})
                 if not isinstance(glossary, dict) or any(
                     not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip()
                     for k, v in glossary.items()
                 ):
                     raise ValueError("glossary must be a dict of non-empty strings")
-                pages = [
-                    aligned_page(
-                        item["ja"],
-                        item["vi"],
-                        sfx=item.get("sfx"),
-                        panels=item.get("panels"),
-                        checks=item.get("checks"),
+                pages = []
+                for item in record["pages"]:
+                    src_lines = item.get("ja") if "ja" in item else (item.get("en") if "en" in item else item.get("src"))
+                    pages.append(
+                        aligned_page(
+                            src_lines,
+                            item["vi"],
+                            sfx=item.get("sfx"),
+                            panels=item.get("panels"),
+                            checks=item.get("checks"),
+                        )
                     )
-                    for item in record["pages"]
-                ]
                 if not pages:
                     raise ValueError("Expected at least one page")
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"{path}:{line_number}: {error}") from error
-            scenes.append(Scene(scene_id, pages, guide=guide, glossary=glossary))
+            scenes.append(Scene(scene_id, pages, guide=guide, glossary=glossary, lang=lang))
     if not scenes:
         raise ValueError(f"No scenes in {path}")
     return scenes
@@ -215,6 +229,26 @@ def all_curated_corpus():
     eval_candidates = [
         ROOT / "data/eval.jsonl",
         ROOT / "data/eval_extended.jsonl",
+    ]
+    train_paths = [p for p in train_candidates if p.exists()]
+    eval_paths = [p for p in eval_candidates if p.exists()]
+    return read_corpus(train_paths, eval_paths)
+
+
+def all_bilingual_corpus():
+    """Load all curated JA->VI and EN->VI train and held-out eval scenes."""
+    train_candidates = [
+        ROOT / "data/train.jsonl",
+        ROOT / "data/train_extended.jsonl",
+        ROOT / "data/train_vietnamese_mastery.jsonl",
+        ROOT / "data/train_pronoun_complex.jsonl",
+        ROOT / "data/train_jvr_v2_mastery.jsonl",
+        ROOT / "data/train_en_vi.jsonl",
+    ]
+    eval_candidates = [
+        ROOT / "data/eval.jsonl",
+        ROOT / "data/eval_extended.jsonl",
+        ROOT / "data/eval_en_vi.jsonl",
     ]
     train_paths = [p for p in train_candidates if p.exists()]
     eval_paths = [p for p in eval_candidates if p.exists()]
@@ -279,6 +313,7 @@ def lookup_sfx_hints(source, sfx_keys=()):
 def system_for(
     style="koharu",
     *,
+    lang="ja",
     guide="",
     glossary=None,
     sfx_keys=(),
@@ -289,7 +324,7 @@ def system_for(
 ):
     glossary = glossary or {}
     if style == "koharu":
-        parts = [SYSTEM]
+        parts = [SYSTEM_EN if lang == "en" else SYSTEM]
         extra = []
         if glossary:
             extra.append("Glossary:\n" + "\n".join(f"- {k} -> {v}" for k, v in glossary.items()))
@@ -300,14 +335,24 @@ def system_for(
         return "\n\n".join(parts)
 
     if style == "lilyzono":
-        lines = [
-            "Translate Japanese manga dialogue, narration and sound effects into natural Vietnamese.",
-            "Preserve meaning, tone, uncertainty and the numbered JSON keys. Use the reading order and earlier pages as context.",
-            "Keep each balloon concise. Use the provided forms of address and names exactly.",
-            "When the relationship is unclear, use neutral wording or omit the subject naturally. Never invent a speaker, gender or relationship.",
-            'Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages; NEVER use stiff "bạn" for close peers/siblings, and resolve そっち/こっち by pronoun instead of literal "bên đó/bên này".',
-            "NEVER repeat the same word, syllable, or phrase in a loop; NEVER output identical translations for unrelated lines.",
-        ]
+        if lang == "en":
+            lines = [
+                "Translate English manga/comic dialogue, narration and sound effects into natural Vietnamese.",
+                "Preserve meaning, tone, uncertainty and the numbered JSON keys. Use the reading order and earlier pages as context.",
+                "Keep each balloon concise. Use the provided forms of address and names exactly.",
+                "When the relationship is unclear, use neutral wording or omit the subject naturally. Never invent a speaker, gender or relationship.",
+                'Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages; NEVER default to stiff "bạn/tôi" for family, siblings, lovers, or close friends when the relationship is clear.',
+                "NEVER repeat the same word, syllable, or phrase in a loop; NEVER output identical translations for unrelated lines.",
+            ]
+        else:
+            lines = [
+                "Translate Japanese manga dialogue, narration and sound effects into natural Vietnamese.",
+                "Preserve meaning, tone, uncertainty and the numbered JSON keys. Use the reading order and earlier pages as context.",
+                "Keep each balloon concise. Use the provided forms of address and names exactly.",
+                "When the relationship is unclear, use neutral wording or omit the subject naturally. Never invent a speaker, gender or relationship.",
+                'Keep Vietnamese pronouns and honorifics consistent within each panel and across connected pages; NEVER use stiff "bạn" for close peers/siblings, and resolve そっち/こっち by pronoun instead of literal "bên đó/bên này".',
+                "NEVER repeat the same word, syllable, or phrase in a loop; NEVER output identical translations for unrelated lines.",
+            ]
         if len(panels) >= 2:
             panel_desc = "; ".join(
                 f"Panel {idx}: {', '.join(group)}" for idx, group in enumerate(panels, start=1)
@@ -322,19 +367,27 @@ def system_for(
         if glossary:
             lines.append(
                 "[Chapter recurring terms]\n"
-                + "\n".join(f"{ja_term} → {vi_term}" for ja_term, vi_term in glossary.items())
+                + "\n".join(f"{src_term} → {vi_term}" for src_term, vi_term in glossary.items())
             )
         if guide.strip():
             lines.append("[Hard Constraint] Names, terms and forms of address:\n" + guide.strip())
         return "\n".join(lines)
 
     if style == "jvr-v3":
-        lines = [
-            "Bạn là dịch giả manga Nhật → Việt (Vietnamese). Chỉ dịch đúng phần thoại/từ tượng thanh tiếng Nhật trong JSON hiện tại sang tiếng Việt tự nhiên, giữ nguyên khóa JSON.",
-            'TUYỆT ĐỐI không viết tiếng Anh, không chép hướng dẫn/tên mục vào lời thoại, không gắn đuôi -san/-kun/-chan/-sama vào bản dịch, và không phiên âm romaji như Yaba, Kuso, Doki, Ko-on, Shiin (dịch やばっ thành "Nguy rồi" / "Chết rồi").',
-            'Giữ xưng hô nhất quán theo ngữ cảnh và khung truyện (anh/chị/em, tớ/cậu, tao/mày, con/bố/mẹ, cháu/ông/bà, cháu/chú/bác/cô/dì, em/con – thầy/cô/sư phụ, thần – bệ hạ/điện hạ, tại hạ – các hạ, ta – ngươi); KHÔNG dùng "bạn" gượng gạo với người thân/bạn bè, đổi そっち/こっち thành ngôi nhân vật thay cho "bên đó".',
-            "Dịch ngắn gọn đúng bóng thoại; KHÔNG lặp từ, lặp âm hoặc lặp câu; dịch từ tượng thanh sang tiếng Việt (ĐOÀNG, RẦM, CẠCH, KÉT, THÌNH THỊCH, RÀO RÀO, XOẸT, VÚT, BỐP, LỘP CỘP, XÀO XẠC).",
-        ]
+        if lang == "en":
+            lines = [
+                "Bạn là dịch giả manga/comic Anh → Việt (Vietnamese). Chỉ dịch đúng phần thoại/từ tượng thanh tiếng Anh trong JSON hiện tại sang tiếng Việt tự nhiên, giữ nguyên khóa JSON.",
+                "TUYỆT ĐỐI không để sót câu tiếng Anh, không chép hướng dẫn/tên mục vào lời thoại, không thêm lời giải thích.",
+                'Giữ xưng hô nhất quán theo ngữ cảnh và khung truyện (anh/chị/em, tớ/cậu, tao/mày, con/bố/mẹ, cháu/ông/bà, cháu/chú/bác/cô/dì, em/con – thầy/cô/sư phụ, thần – bệ hạ/điện hạ, tại hạ – các hạ, ta – ngươi); KHÔNG dùng "bạn/tôi" gượng gạo với người thân/bạn bè.',
+                "Dịch ngắn gọn đúng bóng thoại; KHÔNG lặp từ, lặp âm hoặc lặp câu; dịch từ tượng thanh tiếng Anh (BAM, CRASH, THUMP, SWOOSH, CREAK, BOOM) sang tiếng Việt (RẦM, BỐP, THÌNH THỊCH, VÚT, KÉT, ĐOÀNG).",
+            ]
+        else:
+            lines = [
+                "Bạn là dịch giả manga Nhật → Việt (Vietnamese). Chỉ dịch đúng phần thoại/từ tượng thanh tiếng Nhật trong JSON hiện tại sang tiếng Việt tự nhiên, giữ nguyên khóa JSON.",
+                'TUYỆT ĐỐI không viết tiếng Anh, không chép hướng dẫn/tên mục vào lời thoại, không gắn đuôi -san/-kun/-chan/-sama vào bản dịch, và không phiên âm romaji như Yaba, Kuso, Doki, Ko-on, Shiin (dịch やばっ thành "Nguy rồi" / "Chết rồi").',
+                'Giữ xưng hô nhất quán theo ngữ cảnh và khung truyện (anh/chị/em, tớ/cậu, tao/mày, con/bố/mẹ, cháu/ông/bà, cháu/chú/bác/cô/dì, em/con – thầy/cô/sư phụ, thần – bệ hạ/điện hạ, tại hạ – các hạ, ta – ngươi); KHÔNG dùng "bạn" gượng gạo với người thân/bạn bè, đổi そっち/こっち thành ngôi nhân vật thay cho "bên đó".',
+                "Dịch ngắn gọn đúng bóng thoại; KHÔNG lặp từ, lặp âm hoặc lặp câu; dịch từ tượng thanh sang tiếng Việt (ĐOÀNG, RẦM, CẠCH, KÉT, THÌNH THỊCH, RÀO RÀO, XOẸT, VÚT, BỐP, LỘP CỘP, XÀO XẠC).",
+            ]
         if len(panels) >= 2:
             panel_desc = "; ".join(
                 f"Panel {idx}: {', '.join(group)}" for idx, group in enumerate(panels, start=1)
@@ -345,7 +398,7 @@ def system_for(
                 f"Khóa hiệu ứng âm thanh / chữ nền (SFX): {', '.join(sfx_keys)}. "
                 "Dịch thành tiếng động/chữ nền tiếng Việt ngắn gọn."
             )
-        if sfx_hints:
+        if sfx_hints and lang == "ja":
             lines.append("[JVR SFX Lexicon Hints]\n" + "\n".join(sfx_hints))
         lines.append("Chỉ trả về DUY NHẤT một JSON object hợp lệ khớp đúng tất cả khóa đầu vào, không lời giải thích hay markdown.")
         if pronoun_lock:
@@ -353,12 +406,12 @@ def system_for(
                 "[Active Pronoun Lock]\nGiữ đúng cặp xưng hô từ các trang trước:\n"
                 + "\n".join(f"- {pair}" for pair in pronoun_lock)
             )
-        if ja_cues:
+        if ja_cues and lang == "ja":
             lines.append("[Japanese Pronoun & Address Cues]\n" + "\n".join(ja_cues))
         if glossary:
             lines.append(
                 "[Chapter recurring terms]\n"
-                + "\n".join(f"{ja_term} → {vi_term}" for ja_term, vi_term in glossary.items())
+                + "\n".join(f"{src_term} → {vi_term}" for src_term, vi_term in glossary.items())
             )
         if guide.strip():
             lines.append("[Ràng buộc xưng hô & thuật ngữ]:\n" + guide.strip())
@@ -372,6 +425,7 @@ def prompt_for(
     history,
     *,
     style="koharu",
+    lang="ja",
     guide="",
     glossary=None,
     sfx_keys=(),
@@ -382,7 +436,7 @@ def prompt_for(
 ):
     if style == "koharu":
         limit = HISTORY_PAGES if history_pages is None else history_pages
-        system = system_for("koharu", guide=guide, glossary=glossary)
+        system = system_for("koharu", lang=lang, guide=guide, glossary=glossary)
         messages = [{"role": "system", "content": system}]
         for previous in history[-limit:] if limit > 0 else []:
             messages.extend([
@@ -401,7 +455,7 @@ def prompt_for(
         mapped_panels = tuple(_map_key_refs(src_keys, b_keys, grp) for grp in panels)
         mapped_panels = tuple(grp for grp in mapped_panels if grp)
         if style == "jvr-v3":
-            sfx_hints = lookup_sfx_hints(mapped_source, mapped_sfx)
+            sfx_hints = lookup_sfx_hints(mapped_source, mapped_sfx) if lang == "ja" else ()
             pronoun_lock = (
                 summarize_jvr_v3_pronoun_lock([list(p.vi.values()) for p in history])
                 if lock_pronouns and history
@@ -409,11 +463,12 @@ def prompt_for(
             )
             ja_cues = (
                 format_jvr_v3_ja_cues(list(mapped_source.values()))
-                if lock_pronouns
+                if lock_pronouns and lang == "ja"
                 else ()
             )
             system = system_for(
                 "jvr-v3",
+                lang=lang,
                 guide=guide,
                 glossary=glossary,
                 sfx_keys=mapped_sfx,
@@ -425,6 +480,7 @@ def prompt_for(
         else:
             system = system_for(
                 "lilyzono",
+                lang=lang,
                 guide=guide,
                 glossary=glossary,
                 sfx_keys=mapped_sfx,
@@ -923,7 +979,12 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                 target_k = page.sfx_keys[0]
                 for idx, (k, _) in enumerate(s_items):
                     if k == target_k:
-                        s_items[idx][1] = ("Doki-doki", "Ko-on", "Shiin", "Gatan")[(scene_idx + page_idx) % 4]
+                        bad_sfx_choices = (
+                            ("BAM!", "CRASH!", "THUMP-THUMP", "SWOOSH")
+                            if scene.lang == "en"
+                            else ("Doki-doki", "Ko-on", "Shiin", "Gatan")
+                        )
+                        s_items[idx][1] = bad_sfx_choices[(scene_idx + page_idx) % 4]
                         sfx_bad = ("sfx", dict(s_items))
                         break
 
@@ -932,7 +993,16 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                 l_idx, l_val = non_sfx[0]
                 l_ja = ja_lines[l_idx]
                 l_items = [list(item) for item in vi_items]
-                if "先輩" in l_ja:
+                if scene.lang == "en":
+                    leak_mode = (scene_idx + page_idx) % 3
+                    if leak_mode == 0 and len(l_ja.split()) >= 4:
+                        l_items[l_idx][1] = l_ja
+                    elif leak_mode == 1:
+                        l_items[l_idx][1] = "This should be active inside the scene right now."
+                    else:
+                        l_items[l_idx][1] = f"Seriously, what is happening, {l_val}"
+                    leak_bad = ("leak", dict(l_items))
+                elif "先輩" in l_ja:
                     mut = _replace_whole_ci(l_val, "anh", "tiền bối")
                     mut = _replace_whole_ci(mut, "chị", "tiền bối")
                     if mut != l_val:
@@ -960,6 +1030,7 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                     page.ja,
                     scene.pages[:page_idx],
                     style=current_style,
+                    lang=scene.lang,
                     guide=scene.guide,
                     glossary=scene.glossary,
                     sfx_keys=page.sfx_keys,
@@ -971,9 +1042,10 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
                         lock_hint = summarize_pronoun_lock(prev_vi)
                         if lock_hint:
                             msgs[0]["content"] += "\n\n" + lock_hint
-                    cues = format_ja_pronoun_cues(ja_lines)
-                    if cues:
-                        msgs[0]["content"] += "\n\n" + cues
+                    if scene.lang == "ja":
+                        cues = format_ja_pronoun_cues(ja_lines)
+                        if cues:
+                            msgs[0]["content"] += "\n\n" + cues
 
                 b_keys = lilyzono_keys(len(page.vi)) if current_style in ("lilyzono", "jvr-v3") else None
                 chosen_obj = remap_keys(page.vi, b_keys) if b_keys else page.vi
@@ -997,6 +1069,86 @@ def synthesize_dpo_pairs(scenes, *, style="mixed", lock_pronouns=True, seed=4126
 
     rng.shuffle(pairs)
     return pairs
+
+
+def build_sft_jsonl(
+    scenes,
+    output_jsonl,
+    *,
+    style="all",
+    lock_pronouns=True,
+    rotate_styles=False,
+    seed=4126,
+):
+    """Export unified bilingual ChatML SFT JSONL turns across Koharu/Lilyzono/JVR-v3."""
+    if style == "all":
+        styles = ("koharu", "lilyzono", "jvr-v3")
+    elif style == "mixed":
+        styles = ("koharu", "lilyzono")
+    else:
+        styles = (style,)
+
+    rows = []
+    by_lang = {}
+    by_style = {}
+    turn_idx = 0
+
+    for scene in scenes:
+        for page_idx, page in enumerate(scene.pages):
+            prev_vi = [list(p.vi.values()) for p in scene.pages[:page_idx]]
+            src_lines = list(page.ja.values())
+            chosen_styles = (styles[turn_idx % len(styles)],) if rotate_styles else styles
+            turn_idx += 1
+            for current_style in chosen_styles:
+                msgs = prompt_for(
+                    page.ja,
+                    scene.pages[:page_idx],
+                    style=current_style,
+                    lang=scene.lang,
+                    guide=scene.guide,
+                    glossary=scene.glossary,
+                    sfx_keys=page.sfx_keys,
+                    panels=page.panels,
+                    lock_pronouns=lock_pronouns,
+                )
+                if lock_pronouns and current_style != "jvr-v3":
+                    if prev_vi:
+                        lock_hint = summarize_pronoun_lock(prev_vi)
+                        if lock_hint:
+                            msgs[0]["content"] += "\n\n" + lock_hint
+                    if scene.lang == "ja":
+                        cues = format_ja_pronoun_cues(src_lines)
+                        if cues:
+                            msgs[0]["content"] += "\n\n" + cues
+                target_vi = (
+                    remap_keys(page.vi, lilyzono_keys(len(page.vi)))
+                    if current_style in ("lilyzono", "jvr-v3")
+                    else page.vi
+                )
+                rows.append({
+                    "id": f"{scene.id}-p{page_idx + 1}-{current_style}",
+                    "lang": scene.lang,
+                    "style": current_style,
+                    "messages": msgs + [{"role": "assistant", "content": json_object(target_vi)}],
+                })
+                by_lang[scene.lang] = by_lang.get(scene.lang, 0) + 1
+                by_style[current_style] = by_style.get(current_style, 0) + 1
+
+    if seed is not None:
+        random.Random(seed).shuffle(rows)
+
+    out_path = Path(output_jsonl)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8", newline="\n") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    return {
+        "turns": len(rows),
+        "by_lang": by_lang,
+        "by_style": by_style,
+        "output": str(out_path),
+    }
 
 
 def _clean_opus_line(raw):
@@ -1034,10 +1186,34 @@ def _is_clean_opus_pair(ja, vi):
     return True
 
 
+def _is_clean_opus_en_pair(en, vi):
+    if not (2 <= len(en) <= 120 and 2 <= len(vi) <= 140):
+        return False
+    if en.casefold() == vi.casefold():
+        return False
+    lower_all = f"{en} {vi}".lower()
+    if "http://" in lower_all or "https://" in lower_all or "opensubtitles" in lower_all or "subtitles by" in lower_all:
+        return False
+    if KANA_RE.search(en) or CJK_HAN_RE.search(en):
+        return False
+    if sum(1 for ch in en if "a" <= ch.lower() <= "z") < 2:
+        return False
+    if KANA_RE.search(vi) or CJK_HAN_RE.search(vi):
+        return False
+    if not re.search(r"[^\W\d_]", vi, re.UNICODE):
+        return False
+    if len(vi) >= 12 and not VI_DIACRITICS_RE.search(vi):
+        return False
+    if has_repetition_loop(vi) or has_english_leak(vi) or has_romaji_leak(vi):
+        return False
+    return True
+
+
 def mine_opus_moses_zip(
     zip_path,
     output_jsonl,
     *,
+    src_lang="ja",
     prefix="opus-sub24",
     bubbles_per_page=3,
     pages_per_scene=2,
@@ -1046,28 +1222,32 @@ def mine_opus_moses_zip(
     existing_pages=None,
     seed=4126,
 ):
-    """Stream OPUS Moses *.ja/*.vi zip in pure Python, balance registers, dedup against eval/train, and write JSONL."""
+    """Stream OPUS Moses (*.ja|*.en/*.vi) zip, balance registers, dedup against eval/train, and write JSONL."""
+    if src_lang not in ("ja", "en"):
+        raise ValueError(f"Unsupported OPUS source language: {src_lang}")
     existing = set(existing_pages or ())
     pair_cap = max(1, max_per_register) * max(1, bubbles_per_page) * max(1, pages_per_scene)
     buckets = {}
+    pair_checker = _is_clean_opus_pair if src_lang == "ja" else _is_clean_opus_en_pair
+    page_field = "ja" if src_lang == "ja" else "en"
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = zf.namelist()
-        ja_name = next((n for n in names if n.endswith(".ja")), None)
+        src_name = next((n for n in names if n.endswith(f".{src_lang}")), None)
         vi_name = next((n for n in names if n.endswith(".vi")), None)
-        if not ja_name or not vi_name:
-            raise ValueError(f"Moses zip missing .ja/.vi entries: {zip_path}")
-        with zf.open(ja_name, "r") as fj, zf.open(vi_name, "r") as fv:
-            for raw_j, raw_v in zip(fj, fv):
-                ja = _clean_opus_line(raw_j.decode("utf-8", errors="ignore"))
+        if not src_name or not vi_name:
+            raise ValueError(f"Moses zip missing .{src_lang}/.vi entries: {zip_path}")
+        with zf.open(src_name, "r") as fs, zf.open(vi_name, "r") as fv:
+            for raw_s, raw_v in zip(fs, fv):
+                src = _clean_opus_line(raw_s.decode("utf-8", errors="ignore"))
                 vi = _clean_opus_line(raw_v.decode("utf-8", errors="ignore"))
-                if not _is_clean_opus_pair(ja, vi):
+                if not pair_checker(src, vi):
                     continue
                 regs = _classify_page_registers([vi])
                 reg = next((r for r in regs if r != "toi-anh-chi"), regs[0]) if regs else "neutral"
                 bucket = buckets.setdefault(reg, [])
                 if len(bucket) < pair_cap:
-                    bucket.append((ja, vi))
+                    bucket.append((src, vi))
                 if len(buckets) >= 10 and all(len(b) >= pair_cap for b in buckets.values()):
                     break
 
@@ -1078,13 +1258,13 @@ def mine_opus_moses_zip(
         pages = []
         for idx in range(0, len(pairs_list) - bubbles_per_page + 1, bubbles_per_page):
             chunk = pairs_list[idx : idx + bubbles_per_page]
-            ja_lines = [p[0] for p in chunk]
+            src_lines = [p[0] for p in chunk]
             vi_lines = [p[1] for p in chunk]
-            key = tuple(ja_lines)
+            key = tuple(src_lines)
             if key in existing:
                 continue
             existing.add(key)
-            pages.append({"ja": ja_lines, "vi": vi_lines})
+            pages.append({page_field: src_lines, "vi": vi_lines})
         reg_scenes = []
         guide = f"Giữ nhất quán xưng hô {_REGISTER_LABELS[reg]}." if reg in _REGISTER_LABELS else ""
         for idx in range(0, len(pages), pages_per_scene):
@@ -1093,6 +1273,7 @@ def mine_opus_moses_zip(
                 continue
             reg_scenes.append({
                 "id": f"{prefix}-{reg}-{len(reg_scenes) + 1:04d}",
+                **({"lang": "en"} if src_lang == "en" else {}),
                 **({"guide": guide} if guide else {}),
                 "pages": page_chunk,
             })

@@ -116,7 +116,15 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 - **Tạo tập DPO chống lặp từ & chống trôi xưng hô tự động:** `cargo run --release -- export-dpo --all --style mixed --output data/dpo/pairs.jsonl`
 - **Distill từ endpoint miễn phí có từ điển SFX & khóa xưng hô:** `cargo run --release -- distill path/to/raw_ja.jsonl --output data/distilled/distilled.jsonl --model <free-model-id> --rpm 10 --concurrency 2 --daily-limit 200`
 
-### 2. Google Colab Pro (A100 / L4) — 1-Click JVR v3 All-in-One *(Khuyên dùng)*
+### 2. Google Colab / Kaggle — JVR Mini Song Ngữ `Qwen2.5-3B` (~1,9 GB `Q4_K_M`, Nhật–Việt & Anh–Việt) *(Mới)*
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/JVR/blob/main/notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb)
+
+1. Mở [notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb](notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) trên **Google Colab (T4 / L4 / A100)** hoặc **Kaggle (T4 / P100)** — tự động chọn `bf16` khi VRAM ≥ 22 GiB hoặc `nf4` QLoRA khi chạy GPU 16 GB miễn phí.
+2. Tự khai thác hàng trăm cảnh thoại song ngữ từ **OPUS OpenSubtitles v2024 / TED2020** (`ja-vi` và `en-vi`), gộp 110 cảnh Nhật–Việt (`data/train*.jsonl`) + 35 cảnh Anh–Việt (`data/train_en_vi.jsonl`) + dữ liệu chưng cất tùy chọn từ JVR‑7 (`python scripts/distill_from_jvr7.py`).
+3. Huấn luyện **SFT** -> **DPO** (chống lặp từ, giữ xưng hô 15 ngôi, triệt lọt tiếng Anh/Romaji SFX) -> chấm bảng điểm tách riêng **Nhật→Việt (25 cảnh)** & **Anh→Việt (10 cảnh)** -> xuất **GGUF `Q4_K_M` (~1,9 GB)** lên Google Drive / Hugging Face.
+
+### 3. Google Colab Pro (A100 / L4) — 1-Click JVR v3 All-in-One (`Qwen3-4B`)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/JVR/blob/main/notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb)
 
@@ -125,14 +133,14 @@ Kết quả của [lượt thử GGUF gốc](reports/gguf-baseline.json) trên t
 3. Nếu muốn tự đẩy lên Hugging Face Hub: thêm `HF_TOKEN` trong **Colab Secrets** (🔑) và điền `HF_REPO` ở ô Cấu hình.
 4. Nhấn **Runtime → Run all** (`Ctrl+F9`): tự khai thác thêm OPUS Nhật–Việt (tùy chọn) → **SFT** 3 phong cách (`koharu` + `lilyzono` + `jvr-v3` tiếng Việt) → **DPO** triệt lặp từ/trôi ngôi → đối chiếu **Base vs SFT vs SFT+DPO** → xuất **GGUF `Q4_K_M`** → sao lưu Google Drive & in sẵn cấu hình cho Lilyzono `browser-llm.ts`.
 
-### 3. Huấn luyện trên Kaggle Miễn Phí (30 giờ GPU/tuần) & Xuất GGUF
+### 4. Huấn luyện trên Kaggle Miễn Phí (30 giờ GPU/tuần) & Xuất GGUF
 
 - Mở [notebooks/01_train_hymt3_kaggle.ipynb](notebooks/01_train_hymt3_kaggle.ipynb) trên Kaggle (GPU T4) hoặc Google Colab để fine-tune QLoRA 4-bit (`Hy-MT3 1.8B` cho trình duyệt `wllama 4` hoặc `Hy-MT3 7B` cho Koharu/CLI), tự lưu `adapter-best`, gộp trọng số và xuất GGUF (`Q4_K_M`, `Q8_0`) lên Hugging Face.
 - Mở [notebooks/02_dpo_refine_kaggle.ipynb](notebooks/02_dpo_refine_kaggle.ipynb) để chạy tinh chỉnh DPO từ các cặp sửa tay `.lzp`.
 
-### 4. Fine-tune LoRA trên máy Windows (RTX 8 GB VRAM)
+### 5. Fine-tune LoRA trên máy Windows (RTX 8 GB VRAM)
 
-Dùng `--optimizer paged_adamw_8bit` và `--auto-truncate-history` để tối ưu VRAM trên RTX 4060 8 GB:
+Dùng `--preset qwen2.5-3b --bilingual` để train JVR Mini song ngữ (~1,9 GB GGUF) hoặc `--preset qwen3-4b` với `--optimizer paged_adamw_8bit` và `--auto-truncate-history` để tối ưu VRAM trên RTX 4060 8 GB:
 
 ```powershell
 python -m venv .venv
@@ -142,7 +150,7 @@ cargo run --release -- export-sft --all --style mixed --pronoun-lock-ratio 0.65 
 .\.venv\Scripts\python.exe train.py --preset qwen3-4b --sft-train runs/sft_train.jsonl --eval-file data/eval.jsonl --eval-file data/eval_extended.jsonl --output runs/pilot-jvr4b --epochs 2 --lock-pronouns --repetition-penalty 1.15 --optimizer paged_adamw_8bit --auto-truncate-history --lr-schedule cosine --eval-every 40
 ```
 
-Có thể thay `--preset qwen3-4b` (JVR 4B) bằng `--preset hymt3-7b` hoặc `--preset hymt3-1.8b`.
+Có thể thay `--preset qwen3-4b` (JVR 4B) bằng `--preset qwen2.5-3b` (JVR Mini ~1,9 GB), `--preset hymt3-7b` hoặc `--preset hymt3-1.8b`.
 
 ---
 
@@ -151,6 +159,7 @@ Có thể thay `--preset qwen3-4b` (JVR 4B) bằng `--preset hymt3-7b` hoặc `-
 ```powershell
 cargo test
 cargo run -- stats --all
+python -m unittest discover -s tests -v
 python -m unittest discover -s jvr7 -v
 ```
 
