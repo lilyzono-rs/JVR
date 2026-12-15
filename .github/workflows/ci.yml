@@ -30,7 +30,9 @@ jobs:
           cargo run -- import-corpus --help
           cargo run -- distill --help
           cargo run -- export-gguf --adapter-dir runs/a --merged-dir runs/m --gguf-dir runs/g --hf-repo org/repo --dry-run
-      - name: Syntax check PyTorch training layer & notebooks
+      - name: Syntax check & Python tests
         run: |
-          python -m py_compile train.py windows_checkpoint.py manga_data.py
+          python -m py_compile train.py windows_checkpoint.py manga_data.py scripts/distill_from_jvr7.py
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s jvr7 -v
           python -c "import ast, json, pathlib; [ast.parse('\n'.join(l for l in c['source'] if not l.lstrip().startswith(('!', '%')))) for p in pathlib.Path('notebooks').glob('*.ipynb') for c in json.loads(p.read_text(encoding='utf-8'))['cells'] if c['cell_type']=='code']"

@@ -686,9 +686,7 @@ fn corpus_distill_retry_feedback_and_gguf_commands_work() {
 fn notebooks_docs_and_integrations_are_valid() {
     let root = repo_root();
     for (nb_name, min_cells) in [
-        ("01_train_hymt3_kaggle.ipynb", 5usize),
-        ("02_dpo_refine_kaggle.ipynb", 3usize),
-        ("03_colab_pro_jvr_v3_all_in_one.ipynb", 8usize),
+        ("04_train_jvr_mini_qwen25_3b_bilingual.ipynb", 8usize),
     ] {
         let content = std::fs::read_to_string(root.join("notebooks").join(nb_name)).unwrap();
         let val: serde_json::Value = serde_json::from_str(&content).unwrap();
@@ -697,9 +695,7 @@ fn notebooks_docs_and_integrations_are_valid() {
     }
     assert!(root.join("docs/koharu-lilyzono-contract.md").exists());
     assert!(root.join("docs/vietnamese-translation-guide.md").exists());
-    assert!(root.join("integrations/koharu_catalog_entry.rs").exists());
-    assert!(root.join("integrations/lilyzono_browser_model.ts").exists());
-    assert!(root.join("integrations/MODEL_CARD_TEMPLATE.md").exists());
+    assert!(root.join("scripts/distill_from_jvr7.py").exists());
 }
 
 #[test]
@@ -1057,44 +1053,18 @@ assert stats["scenes"] >= 1
 mined = read_scenes(opus_out)
 assert len(mined) == stats["scenes"]
 
-import ast, base64, io, json, tarfile, tempfile
+import ast, json
 from pathlib import Path
-nb = json.loads(Path("notebooks/03_colab_pro_jvr_v3_all_in_one.ipynb").read_text(encoding="utf-8"))
-cell2_src = "".join(nb["cells"][2]["source"])
-tree = ast.parse("\n".join(l for l in cell2_src.splitlines() if not l.lstrip().startswith(("%", "!"))))
-b64_val = None
-for node in tree.body:
-    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "EMBEDDED_BUNDLE_B64" for t in node.targets):
-        b64_val = ast.literal_eval(node.value)
-        break
-assert b64_val, "EMBEDDED_BUNDLE_B64 missing from Cell 2"
-with tempfile.TemporaryDirectory() as tmpd:
-    tmp_path = Path(tmpd)
-    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64_val)), mode="r:gz") as tf:
-        kw = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        tf.extractall(tmp_path, **kw)
-    for rel in (
-        "manga_data.py",
-        "train.py",
-        "data/sfx_lexicon.json",
-        "data/train.jsonl",
-        "data/train_extended.jsonl",
-        "data/train_vietnamese_mastery.jsonl",
-        "data/train_pronoun_complex.jsonl",
-        "data/train_jvr_v2_mastery.jsonl",
-        "data/eval.jsonl",
-        "data/eval_extended.jsonl",
-    ):
-        assert (tmp_path / rel).is_file(), f"missing {rel} in standalone bundle"
-    orig_root = sys.modules["manga_data"].ROOT
-    try:
-        sys.modules["manga_data"].ROOT = tmp_path
-        b_train, b_eval = all_curated_corpus()
-        assert len(b_train) == 110 and len(b_eval) == 25
-    finally:
-        sys.modules["manga_data"].ROOT = orig_root
+from manga_data import all_bilingual_corpus
 
-print("jvr-v3-py-ok", len(pairs), stats["scenes"])
+nb = json.loads(Path("notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb").read_text(encoding="utf-8"))
+for cell in nb["cells"]:
+    if cell["cell_type"] == "code":
+        ast.parse("\n".join(l for l in cell["source"] if not l.lstrip().startswith(("%", "!"))))
+b_train, b_eval = all_bilingual_corpus()
+assert len(b_train) == 145 and len(b_eval) == 35
+
+print("jvr-bilingual-py-ok", len(pairs), stats["scenes"])
 "#;
 
     let out = Command::new("python")
