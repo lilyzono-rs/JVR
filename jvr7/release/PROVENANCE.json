@@ -1,0 +1,32 @@
+{
+  "source_model": "google/gemma-4-26B-A4B-it",
+  "source_revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
+  "quantization": {
+    "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+    "filename": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+    "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+    "bytes": 16947541728
+  },
+  "upstream_model_cards_license": "Apache-2.0",
+  "embedded_license_field": "gemma",
+  "license_note": "Both public model cards declare Apache-2.0. The unchanged GGUF uses the embedded legacy gemma label. This release references the installed GGUF; it does not redistribute weights.",
+  "fine_tuned_weights": false,
+  "server": "llama.cpp build 12919, 92f76e5c5",
+  "placement": "--cpu-moe",
+  "variant": "g4_think768",
+  "runtime": "one local model; no network inference or separate editor",
+  "benchmark": "../../reports/jvr-7-scores.json",
+  "benchmark_ai_blind": {
+    "unseen40": 8.75,
+    "total160": 8.25
+  },
+  "reasoning_budget_tokens": 768,
+  "window_max_bubbles": 12,
+  "window_max_source_characters": 1200,
+  "fallback": "g4_fast on invalid thinking output, same GGUF",
+  "language_pairs": {
+    "ja_to_vi": "benchmarked",
+    "en_to_vi": "offline smoke-tested; not benchmarked"
+  }
+}

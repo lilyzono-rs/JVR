@@ -1,6 +1,26 @@
-# Manga Nhật → Việt
+# JVR — Model & Pipeline Chuyên Dịch Manga Nhật–Việt, Anh–Việt
 
-Pipeline **Rust + PyTorch** (chi phí **0 đồng**) để khai thác hội thoại Nhật–Việt thực tế, làm sạch dữ liệu, chuẩn hóa hệ thống xưng hô tiếng Việt, đánh giá và fine-tune **Hy‑MT3** (`Hy‑MT3 7B` cho desktop và `Hy‑MT3 1.8B` cho trình duyệt) — tương thích trực tiếp với cả **[Koharu](https://github.com/koharu-rs/koharu)** và **[Lilyzono](https://github.com/surinatheworld/lilyzono)**.
+**JVR** là dự án model và công cụ chuyên dịch manga/comic từ **tiếng Nhật và tiếng Anh sang tiếng Việt**. JVR ưu tiên lời thoại tự nhiên, xưng hô đúng vai và tên riêng nhất quán. Repo gồm JVR‑7 chạy ngoại tuyến và pipeline huấn luyện Rust + PyTorch, với tích hợp dành cho [Koharu](https://github.com/koharu-rs/koharu) và [Lilyzono](https://github.com/lilyzono-rs/lilyzono).
+
+## JVR‑7 — Bản chạy ngoại tuyến
+
+JVR‑7 chạy một GGUF Gemma 4 26B cho cả **Nhật → Việt** (đã đo 160 bóng thoại) và **Anh → Việt** (đã dịch thử, chưa benchmark). Chọn ngôn ngữ trong ứng dụng hoặc truyền `--lang ja` / `--lang en` cho CLI. Không cần API hoặc AI biên tập bên ngoài khi dịch.
+
+| Bộ thoại Nhật → Việt | Điểm JVR‑7 |
+|---|---:|
+| `old40` | 8,75 |
+| `new40` | 8,00 |
+| `fresh40` | 7,50 |
+| **`unseen40` (bộ mới)** | **8,75** |
+| **Tổng 160 bóng** | **8,25/10** |
+
+Điểm do AI chấm ẩn tên, chưa phải chấm của dịch giả người thật và không áp dụng cho Anh → Việt.
+
+**Chạy nhanh:** Cài `llama-server`, tải [Gemma 4 26B UD‑Q4_K_M](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), rồi đặt `JVR_MODEL` là đường dẫn tới GGUF hoặc để tệp trong `jvr7/models/`. Mở [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) trên Windows, hoặc đưa văn bản qua stdin cho `python jvr7/runner.py --lang ja` / `--lang en`. Xem [hướng dẫn cài đặt](jvr7/README.md) và [báo cáo benchmark](reports/jvr-7-benchmark.md).
+
+## Pipeline huấn luyện Nhật → Việt
+
+Pipeline **Rust + PyTorch** để khai thác hội thoại Nhật–Việt, làm sạch dữ liệu, chuẩn hóa xưng hô, đánh giá và fine-tune **Hy‑MT3** (`Hy‑MT3 7B` cho desktop, `Hy‑MT3 1.8B` cho trình duyệt). Các bước huấn luyện bên dưới độc lập với bản JVR‑7 chạy Gemma.
 
 - **Tầng CPU viết bằng Rust (`src/`)**:
   - `pronouns.rs`: Bộ phân loại 15 ngôi xưng hô tiếng Việt (`tớ–cậu`, `tao–mày`, `anh–em`, `chị–em`, `con–bố/mẹ`, `cháu–ông/bà`, `cháu–chú/bác/cô/dì`, `ta–ngươi`, `thần–bệ hạ`, `tại hạ–các hạ`...), ưu tiên 2× trọng số 2 trang gần nhất, phân tích manh mối xưng hô tiếng Nhật trên trang (`format_ja_pronoun_cues`), phát hiện trôi ngôi / từ `"bạn"` gượng gạo / `"bên đó"` cứng (`check_pronoun_drift`) và khóa xưng hô (`--lock-pronouns`).

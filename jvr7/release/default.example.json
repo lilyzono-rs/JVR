@@ -1,0 +1,5 @@
+{
+  "model": "models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "variant": "g4_think768",
+  "label": "JVR‑7 · Một GGUF ngoại tuyến"
+}

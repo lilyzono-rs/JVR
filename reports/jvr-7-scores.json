@@ -1,0 +1,200 @@
+{
+  "language_pair": "ja-to-vi",
+  "rubric": "Median of three blinded AI grades 0–2 per bubble; final grade is 5 times mean.",
+  "v2": {
+    "old40": {
+      "fast": {
+        "n": 40,
+        "grade": 8.75,
+        "critical": 1,
+        "editing": 8,
+        "publishable": 31,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 40,
+        "grade": 8.75,
+        "critical": 3,
+        "editing": 4,
+        "publishable": 33,
+        "untranslated": 0
+      }
+    },
+    "new40": {
+      "fast": {
+        "n": 40,
+        "grade": 7.5,
+        "critical": 0,
+        "editing": 20,
+        "publishable": 20,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 40,
+        "grade": 8.0,
+        "critical": 1,
+        "editing": 14,
+        "publishable": 25,
+        "untranslated": 0
+      }
+    },
+    "fresh40": {
+      "fast": {
+        "n": 40,
+        "grade": 6.5,
+        "critical": 3,
+        "editing": 22,
+        "publishable": 15,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 40,
+        "grade": 7.5,
+        "critical": 1,
+        "editing": 18,
+        "publishable": 21,
+        "untranslated": 0
+      }
+    },
+    "unseen40": {
+      "fast": {
+        "n": 40,
+        "grade": 6.875,
+        "critical": 5,
+        "editing": 15,
+        "publishable": 20,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 40,
+        "grade": 8.75,
+        "critical": 0,
+        "editing": 10,
+        "publishable": 30,
+        "untranslated": 0
+      }
+    },
+    "prior120": {
+      "fast": {
+        "n": 120,
+        "grade": 7.583333333333333,
+        "critical": 4,
+        "editing": 50,
+        "publishable": 66,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 120,
+        "grade": 8.083333333333334,
+        "critical": 5,
+        "editing": 36,
+        "publishable": 79,
+        "untranslated": 0
+      }
+    },
+    "total": {
+      "fast": {
+        "n": 160,
+        "grade": 7.40625,
+        "critical": 9,
+        "editing": 65,
+        "publishable": 86,
+        "untranslated": 0
+      },
+      "think": {
+        "n": 160,
+        "grade": 8.25,
+        "critical": 5,
+        "editing": 46,
+        "publishable": 109,
+        "untranslated": 0
+      }
+    },
+    "variants": {
+      "fast": "g4_fast",
+      "think": "g4_think768"
+    },
+    "inputs_sha256": "6e44e03e69e6873af29a1a4fe5c7dee112123497155e4fb74e896952839d4ea7",
+    "model_sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+    "outputs_sha256": {
+      "fast": "072baa12aa374440347e9ec3e1ebde92297d5155cd578d9bce223273dd070d5b",
+      "think": "f70de1ea4a47129e417d32f6cbfdcae3d77cdaf7b9ee95294c94dfe41d4eb9da"
+    }
+  },
+  "v1": {
+    "old40": {
+      "base": {
+        "n": 40,
+        "grade": 7.125,
+        "critical": 0,
+        "editing": 23,
+        "publishable": 17,
+        "untranslated": 0
+      },
+      "student": {
+        "n": 40,
+        "grade": 9.125,
+        "critical": 1,
+        "editing": 5,
+        "publishable": 34,
+        "untranslated": 0
+      }
+    },
+    "new40": {
+      "base": {
+        "n": 40,
+        "grade": 5.25,
+        "critical": 7,
+        "editing": 24,
+        "publishable": 9,
+        "untranslated": 0
+      },
+      "student": {
+        "n": 40,
+        "grade": 8.25,
+        "critical": 0,
+        "editing": 14,
+        "publishable": 26,
+        "untranslated": 0
+      }
+    },
+    "fresh40": {
+      "base": {
+        "n": 40,
+        "grade": 4.875,
+        "critical": 11,
+        "editing": 19,
+        "publishable": 10,
+        "untranslated": 0
+      },
+      "student": {
+        "n": 40,
+        "grade": 7.0,
+        "critical": 4,
+        "editing": 16,
+        "publishable": 20,
+        "untranslated": 0
+      }
+    },
+    "total": {
+      "base": {
+        "n": 120,
+        "grade": 5.75,
+        "critical": 18,
+        "editing": 66,
+        "publishable": 36,
+        "untranslated": 0
+      },
+      "student": {
+        "n": 120,
+        "grade": 8.125,
+        "critical": 5,
+        "editing": 35,
+        "publishable": 80,
+        "untranslated": 0
+      }
+    },
+    "base_variant": "roles",
+    "student_variant": "g4_fast"
+  }
+}
