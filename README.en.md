@@ -54,13 +54,13 @@ See [jvr7/README.md](jvr7/README.md), [reports/jvr-7-benchmark.md](reports/jvr-7
 To train an even lighter bilingual model (**~1.9 GB `Q4_K_M` GGUF**) for both **JA → VI** and **EN → VI**:
 
 1. Open [notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb](notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) on **Google Colab (T4 / L4 / A100)** or **Kaggle (T4 / P100)** — automatically selects `bf16` on ≥ 22 GiB GPUs or `nf4` QLoRA on 16 GB GPUs.
-2. On Colab, wait for `Drive verified` in cell 1. Training defaults to 110 curated JA→VI and 35 EN→VI scenes. Optional OPUS examples use independent pairs. The notebook compares the base model and lowest-loss SFT adapter on the same 35 validation scenes used for selection, not an independent test set. Invalid pages miss all applicable cue and glossary checks. DPO is comparison-only and off by default. Review samples in cell 6 before entering the SFT code in cell 7 to export GGUF. No automatic Hub uploads.
+2. On Colab, wait for `Drive verified` in cell 1. Training defaults to the 145 original scenes plus [16 additional scenes](data/train_teacher_v1.jsonl) (8 JA, 8 EN; 32 pages, 66 balloons including effects). The new targets were drafted offline by JVR 7 26B and checked and edited by AI, not a human translator. Disable `USE_TEACHER_V1` to compare against the original set. Optional OPUS examples use independent pairs. The notebook compares the base model and lowest-loss SFT adapter on the same 35 validation scenes used for selection, not an independent test set. Invalid pages miss all applicable cue and glossary checks. DPO is comparison-only and off by default. Review samples in cell 6 before entering the SFT code in cell 7 to export GGUF. No automatic Hub uploads.
 
    With Drive enabled, rerun the same configuration to reuse completed SHA-256-verified stages under `MyDrive/JVR-Mini-Backups/<MODEL_NAME>/`. The `intermediate/` snapshots contain adapters and progress, not optimizer state. Download outputs manually before ending a Kaggle or local-only session.
 3. *(Optional)* Distill additional scenes from local **JVR‑7 (26B)** using [scripts/distill_from_jvr7.py](scripts/distill_from_jvr7.py):
 
    ```powershell
-   python scripts/distill_from_jvr7.py --input data/raw/scenes.jsonl --output data/distilled/from_jvr7.jsonl --lang ja
+   python scripts/distill_from_jvr7.py --input data/raw/scenes.jsonl --output data/distilled/from_jvr7.jsonl --lang ja --local-model jvr7/models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --temperature 0
    ```
 
 4. Local 8 GB GPU training (`train.py`, with PyTorch CUDA + `requirements.txt`):

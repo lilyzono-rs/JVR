@@ -118,6 +118,14 @@ class RecoveryTests(unittest.TestCase):
                     exec(CELLS[i], env)
                 self.assertEqual(env['selection']['step'], 50)
                 self.assertEqual(len(calls), 2)  # second run restores both stages
+                self.assertEqual(len(env['curated_train']), 161)
+            augmented_key = env['sft_key']
+            exec(CELLS[3], env)
+            env['USE_TEACHER_V1'] = False
+            exec(CELLS[4], env)
+            self.assertEqual(len(env['curated_train']), 145)
+            self.assertNotEqual(env['sft_key'], augmented_key)
+            self.assertEqual(len(calls), 4)
             env['RUN_DPO'] = True
             exec(CELLS[5], env)
             self.assertEqual(env['final_eval_json'].parent.name, 'selected-eval')
