@@ -29,9 +29,10 @@ def find_server():
 def dumps(x):return json.dumps(x,ensure_ascii=False,separators=(',',':'))
 
 class Local:
-    def __init__(self,model=None,*,adapter=None):
+    def __init__(self,model=None,*,adapter=None,safe_kv=False):
         self.model=Path(model) if model else find_model()
         self.adapter=Path(adapter).resolve(strict=True) if adapter else None
+        self.safe_kv = safe_kv or bool(self.adapter)
         self.exe=find_server()
         self.lock=threading.Lock(); self.stop=threading.Event()
         self.proc=None; self.key=secrets.token_urlsafe(32)
@@ -52,7 +53,7 @@ class Local:
         if large and not gpu:raise RuntimeError('Không tìm thấy GPU NVIDIA qua llama.cpp.')
         moe=['--cpu-moe','-t','10'] if large else []
         # Qwen Mini/Vulkan: match the CPU reference with Flash Attention off.
-        flash,cache=('off','f16') if self.adapter else ('on','q8_0')
+        flash,cache=('off','f16') if self.safe_kv else ('on','q8_0')
         adapter_args=['--lora',str(self.adapter)] if self.adapter else []
         cmd=[self.exe,'-m',str(self.model),*preferred,*moe,'-ngl','99','-c','4096' if large else '8192','-np','1','-b','512','-ub','256',
              '--flash-attn',flash,'-ctk',cache,'-ctv',cache,*adapter_args,'--offline','--no-webui','--no-warmup',

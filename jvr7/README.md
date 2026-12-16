@@ -18,6 +18,12 @@ JVR‑7 dùng một GGUF Gemma 4 cho hai chiều dịch **Nhật → Việt** v�
    Hoặc mở [Tai-Model-JVR-7.cmd](Tai-Model-JVR-7.cmd) trên Windows để tải bản JVR 7. Script hỗ trợ tải tiếp nếu rớt mạng (HTTP Range), kiểm tra tự động mã băm [SHA256SUMS.txt](release/SHA256SUMS.txt) / [PROVENANCE.json](release/PROVENANCE.json) và tạo sẵn `release/default.json`. Các tùy chọn hữu ích: `--lite` (tải bản Lite ~4,2 GB), `--dir PATH` (chọn thư mục lưu), `--check` (xem link & mã băm), `--verify-only` (kiểm tra lại tệp đã tải).
 3. Nếu đã có GGUF ở thư mục khác, đặt `JVR_MODEL` trỏ tới GGUF đó, hoặc sao chép [default.example.json](release/default.example.json) thành `release/default.json` và sửa trường `model` (đường dẫn tương đối tính từ thư mục `jvr7`). Đã thử trên Windows, RTX 4060 8 GiB + RAM 24 GB với `--cpu-moe`.
 
+## Mini MT tùy chọn (bản nháp)
+
+Ứng dụng nhận thêm [Hy-MT3-1.8B-Q8_0.gguf](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/tree/02969629feae5b30a9c084179517a5de188f8862) trong `jvr7/models` hoặc bộ nhớ đệm Hugging Face tiêu chuẩn ở đúng revision. Đây là model Tencent nguyên bản (1,91 GB, SHA-256 `03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8`), **không** phải LoRA của Qwen. Tệp trọng số không được đóng gói trong repo. Tuân theo giấy phép của model gốc.
+
+Chế độ Mini MT xử lý vai người nói và bảng tên, giữ số dòng, thử lại khi lỗi cấu trúc. So sánh 4 cấu hình trên cùng bộ 160 bóng Nhật–Việt: `en` 4,66; `zh` 4,72; `dialogue` 4,88; `context` 4,72. Tên cấu hình chỉ cách viết chỉ dẫn. Mỗi bóng lấy trung vị của 3 phiếu AI ẩn tên (0–2), điểm trung bình nhân 5. Chọn `dialogue` cho Nhật–Việt và `en` cho Anh–Việt (chỉ thử chức năng). Vì được chọn trên chính bộ này, kết quả không phải kiểm thử độc lập. Cấu hình Nhật–Việt tốt nhất: 43 bóng lỗi nặng, 78 cần sửa, 39 dùng được nguyên câu. Dùng JVR 7 khi ưu tiên chất lượng.
+
 ## Dùng ứng dụng
 
 Mở [Mo-JVR-7.cmd](Mo-JVR-7.cmd) trên Windows. Chọn **Nhật → Việt** hoặc **Anh → Việt**. Nhập mỗi bóng thoại một dòng và ngăn cảnh bằng dòng trống. Ví dụ: `[em/anh]` nghĩa là người nói xưng em, gọi người nghe là anh. Bảng tên nhận dạng `Alex=Alex; 凪=Nagi`. Bấm **Dịch ngoại tuyến** và đối chiếu trước khi lưu.
