@@ -638,9 +638,17 @@ def validate_translation(
     romaji_free = True
     echo_free = True
     glossary_hits = 0
-    glossary_total = 0
+    # The source defines the denominator. A missing page fails even negative cues.
+    glossary_matches = [
+        (key, term, target)
+        for term, target in (glossary or {}).items()
+        for key, text in source.items() if term in text
+    ]
+    glossary_total = len(glossary_matches)
     cue_hits = 0
-    cue_total = 0
+    required = [group for group in (checks or {}).get("must_contain_any", ()) if group]
+    forbidden_terms = (checks or {}).get("must_not_contain", ())
+    cue_total = len(required) + len(forbidden_terms)
 
     if parsed is not None:
         for key, value in parsed.items():
@@ -671,31 +679,15 @@ def validate_translation(
                 echo_free = False
                 errors.append(f"echoed_previous_page: {echoed}/{len(source)}")
 
-        if glossary:
-            for ja_term, vi_term in glossary.items():
-                matched_keys = [key for key, ja_line in source.items() if ja_term in ja_line]
-                if not matched_keys:
-                    continue
-                glossary_total += len(matched_keys)
-                target_cf = vi_term.casefold()
-                for key in matched_keys:
-                    if target_cf in parsed[key].casefold():
-                        glossary_hits += 1
-                    else:
-                        warnings.append(f"glossary_miss: {key} ({ja_term} -> {vi_term})")
+        for key, term, target in glossary_matches:
+            if target.casefold() in parsed[key].casefold():
+                glossary_hits += 1
+            else:
+                warnings.append(f"glossary_miss: {key} ({term} -> {target})")
 
-        if checks:
-            joined = "\n".join(parsed.values()).casefold()
-            for group in checks.get("must_contain_any", ()):
-                if not group:
-                    continue
-                cue_total += 1
-                if any(term.casefold() in joined for term in group):
-                    cue_hits += 1
-            for forbidden in checks.get("must_not_contain", ()):
-                cue_total += 1
-                if forbidden.casefold() not in joined:
-                    cue_hits += 1
+        joined = "\n".join(parsed.values()).casefold()
+        cue_hits = sum(any(term.casefold() in joined for term in group) for group in required)
+        cue_hits += sum(term.casefold() not in joined for term in forbidden_terms)
 
     return {
         "ok": parsed is not None and not errors,

@@ -12,6 +12,7 @@ import transformers
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, GenerationConfig
 
+from mini_checkpoint import ADAPTER_FILES, WEIGHTS, sha256_file, snapshot
 from manga_data import (
     BASE_MODEL,
     BASE_MODEL_1_8B,
@@ -73,6 +74,10 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
             scene.lang,
             {
                 "valid_pages": 0,
+                "clean_pages": 0,
+                "cjk_leak_pages": 0,
+                "balloons": 0,
+                "covered_balloons": 0,
                 "pages": 0,
                 "cue_hits": 0,
                 "cue_total": 0,
@@ -127,6 +132,10 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
             )
             predicted = check["parsed"]
             lang_bucket["pages"] += 1
+            lang_bucket["balloons"] += len(reference)
+            lang_bucket["covered_balloons"] += len(predicted or {})
+            lang_bucket["clean_pages"] += int(check["ok"])
+            lang_bucket["cjk_leak_pages"] += int(predicted is not None and not check["cjk_free"])
             if predicted is not None:
                 lang_bucket["valid_pages"] += 1
             if check["kana_free"] and predicted is not None:
@@ -176,6 +185,8 @@ def evaluate(scenes, generate, *, style="koharu", lock_pronouns=False):
     valid_pages = sum(r["prediction"] is not None for r in results)
     summary = {
         "valid_pages": valid_pages,
+        "clean_pages": sum(b["clean_pages"] for b in by_lang.values()),
+        "cjk_leak_pages": valid_pages - cjk_free_pages,
         "pages": len(results),
         "balloons": sum(len(r["reference"]) for r in results),
         "covered_balloons": covered,
@@ -427,8 +438,9 @@ def compute_eval_loss(model, eval_samples):
         labels = inputs.clone()
         labels[:, :prompt_length] = -100
         loss = model(input_ids=inputs, labels=labels, use_cache=False).loss
-        if torch.isfinite(loss):
-            losses.append(loss.item())
+        if not torch.isfinite(loss):
+            raise RuntimeError("Non-finite validation loss")
+        losses.append(loss.item())
     if was_training:
         model.train()
     return (sum(losses) / len(losses)) if losses else None
@@ -450,6 +462,7 @@ def train_adapter(
     eval_every=0,
     eval_samples=None,
     output_dir=None,
+    snapshot_dir=None,
     resume_adapter=None,
     lr_schedule="cosine",
     warmup_ratio=0.1,
@@ -512,17 +525,24 @@ def train_adapter(
         losses.append(step_loss)
         current_lr = scheduler.get_last_lr()[0]
         print(f"step {step + 1}/{steps}: loss {losses[-1]:.4f} lr {current_lr:.2e}", flush=True)
+        ckpt_dir = None
         if save_every > 0 and output_dir is not None and (step + 1) % save_every == 0 and (step + 1) < steps:
             ckpt_dir = Path(output_dir) / f"checkpoint-{step + 1}"
             model.save_pretrained(ckpt_dir, safe_serialization=True)
-        if eval_every > 0 and eval_samples and (step + 1) % eval_every == 0:
+        if eval_every > 0 and eval_samples and ((step + 1) % eval_every == 0 or step + 1 == steps):
             ev_loss = compute_eval_loss(model, eval_samples)
             if ev_loss is not None:
                 eval_history.append({"step": step + 1, "eval_loss": ev_loss})
                 print(f"eval @ step {step + 1}: loss {ev_loss:.4f}", flush=True)
                 if output_dir is not None and ev_loss < best_eval_loss:
                     best_eval_loss = ev_loss
-                    model.save_pretrained(Path(output_dir) / "adapter-best", safe_serialization=True)
+                    ckpt_dir = Path(output_dir) / "adapter-best"
+                    model.save_pretrained(ckpt_dir, safe_serialization=True)
+        if snapshot_dir is not None and ckpt_dir is not None:
+            progress = {"step": step + 1, "name": ckpt_dir.name, "eval_loss_history": eval_history}
+            (ckpt_dir / "progress.json").write_text(json.dumps(progress), encoding="utf-8")
+            snapshot(snapshot_dir / f"step-{step + 1}", snapshot_dir.name, ckpt_dir,
+                     (*ADAPTER_FILES, "progress.json"))
 
     model.gradient_checkpointing_disable()
     return model, losses, eval_history
@@ -593,6 +613,8 @@ def main():
     parser.add_argument("--target-modules", default="auto")
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=0)
+    parser.add_argument("--snapshot-dir", type=Path, help="Mirror best and periodic adapters (not optimizer state)")
+    parser.add_argument("--train-only", action="store_true", help="Save training results; evaluate a selected adapter separately")
     parser.add_argument("--eval-every", type=int, default=0)
     parser.add_argument("--resume-adapter", type=Path, default=None)
     parser.add_argument("--skip-base-eval", action="store_true")
@@ -600,6 +622,8 @@ def main():
     parser.add_argument("--seed", type=int, default=4126)
     parser.add_argument("--adapter", type=Path, help="Evaluate a saved adapter; skip training")
     args = parser.parse_args()
+    if sum((args.eval_only, args.train_only, args.adapter is not None)) > 1:
+        parser.error("Choose only one of --eval-only, --train-only, or --adapter")
 
     if args.preset == "hymt3-1.8b":
         args.base_model = BASE_MODEL_1_8B
@@ -678,6 +702,9 @@ def main():
         "eval_style": eval_style,
         "sft_train": str(args.sft_train) if args.sft_train else None,
         "optimizer": resolved_optimizer,
+        "repetition_penalty": args.repetition_penalty,
+        "max_new_tokens": args.max_new_tokens,
+        "lock_pronouns": args.lock_pronouns,
     }
     if args.eval_only:
         write_report(
@@ -701,6 +728,8 @@ def main():
         return
     if args.adapter is not None:
         model = PeftModel.from_pretrained(base, args.adapter)
+        if (args.adapter / WEIGHTS).is_file():
+            provenance["adapter_sha256"] = sha256_file(args.adapter / WEIGHTS)
         write_report(
             args.output / "adapter-eval.json",
             {
@@ -787,6 +816,7 @@ def main():
         eval_every=args.eval_every,
         eval_samples=eval_samples,
         output_dir=args.output,
+        snapshot_dir=args.snapshot_dir,
         resume_adapter=args.resume_adapter,
         lr_schedule=args.lr_schedule,
         warmup_ratio=args.warmup_ratio,
@@ -820,6 +850,8 @@ def main():
         },
         overwrite=args.overwrite,
     )
+    if args.train_only:
+        return
     write_report(
         args.output / "adapter-eval.json",
         {
