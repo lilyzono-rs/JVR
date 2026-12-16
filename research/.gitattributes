@@ -1,0 +1,3 @@
+# Python source hashes are recorded by inference, so keep exact bytes across platforms.
+*.py text eol=lf
+*.json text eol=lf
