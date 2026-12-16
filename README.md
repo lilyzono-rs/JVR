@@ -54,7 +54,9 @@ Chi tiết xem [jvr7/README.md](jvr7/README.md), [báo cáo benchmark](reports/j
 Để huấn luyện model gọn nhẹ hơn nữa (**~1,9 GB `Q4_K_M`**) cho cả **Nhật → Việt** và **Anh → Việt**:
 
 1. Mở [notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb](notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) trên **Google Colab (T4 / L4 / A100)** hoặc **Kaggle (T4 / P100)** — tự chọn `bf16` khi VRAM ≥ 22 GiB hoặc `nf4` QLoRA trên GPU 16 GB.
-2. Notebook tự khai thác dữ liệu **OPUS OpenSubtitles / TED2020** (`ja-vi` và `en-vi`), gộp cùng **110 cảnh Nhật–Việt** + **35 cảnh Anh–Việt** chuẩn hóa, chạy **SFT → DPO** (triệt lặp từ, giữ xưng hô 15 ngôi, chống lọt tiếng Anh/Romaji SFX), chấm bảng điểm tách riêng JA/EN và xuất **GGUF `Q4_K_M` (~1,9 GB)**.
+2. Trên Colab, đợi `Drive verified` ở ô 1. Mặc định chỉ dùng 110 cảnh Nhật–Việt và 35 cảnh Anh–Việt soạn tay; OPUS tùy chọn dùng từng cặp độc lập. Notebook so sánh base với adapter SFT có loss thấp nhất trên 35 cảnh validation dùng để chọn checkpoint, không phải tập kiểm thử độc lập. Trang sai JSON bị tính trượt tất cả tiêu chí xưng hô và thuật ngữ. DPO chỉ dùng để so sánh, mặc định tắt. Duyệt bản dịch ô 6 trước khi nhập mã SFT để xuất GGUF ở ô 7; không tự đăng lên Hub.
+
+   Drive lưu ở `MyDrive/JVR-Mini-Backups/<MODEL_NAME>/`. Chạy lại cùng cấu hình để dùng lại giai đoạn đã hoàn tất và khớp SHA-256. Các bản `intermediate/` chỉ chứa adapter và tiến độ, không có trạng thái optimizer. Nếu tắt Drive hoặc dùng Kaggle, tự tải kết quả trước khi mất phiên.
 3. *(Tùy chọn)* Chưng cất thêm dữ liệu từ **JVR‑7 (26B)** chạy cục bộ bằng [scripts/distill_from_jvr7.py](scripts/distill_from_jvr7.py):
 
    ```powershell

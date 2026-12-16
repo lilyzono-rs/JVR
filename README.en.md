@@ -54,7 +54,9 @@ See [jvr7/README.md](jvr7/README.md), [reports/jvr-7-benchmark.md](reports/jvr-7
 To train an even lighter bilingual model (**~1.9 GB `Q4_K_M` GGUF**) for both **JA → VI** and **EN → VI**:
 
 1. Open [notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb](notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) on **Google Colab (T4 / L4 / A100)** or **Kaggle (T4 / P100)** — automatically selects `bf16` on ≥ 22 GiB GPUs or `nf4` QLoRA on 16 GB GPUs.
-2. The notebook mines **OPUS OpenSubtitles / TED2020** (`ja-vi` and `en-vi`), combines all **110 JA→VI** + **35 EN→VI** curated scenes, runs **SFT → DPO** (anti-repetition, 15-register pronoun lock, zero English/Romaji leaks), reports per-language Base vs SFT vs SFT+DPO scorecards, and exports **`Q4_K_M` (~1.9 GB) GGUF**.
+2. On Colab, wait for `Drive verified` in cell 1. Training defaults to 110 curated JA→VI and 35 EN→VI scenes. Optional OPUS examples use independent pairs. The notebook compares the base model and lowest-loss SFT adapter on the same 35 validation scenes used for selection, not an independent test set. Invalid pages miss all applicable cue and glossary checks. DPO is comparison-only and off by default. Review samples in cell 6 before entering the SFT code in cell 7 to export GGUF. No automatic Hub uploads.
+
+   With Drive enabled, rerun the same configuration to reuse completed SHA-256-verified stages under `MyDrive/JVR-Mini-Backups/<MODEL_NAME>/`. The `intermediate/` snapshots contain adapters and progress, not optimizer state. Download outputs manually before ending a Kaggle or local-only session.
 3. *(Optional)* Distill additional scenes from local **JVR‑7 (26B)** using [scripts/distill_from_jvr7.py](scripts/distill_from_jvr7.py):
 
    ```powershell
