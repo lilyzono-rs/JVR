@@ -34,9 +34,14 @@ def audit(sources, root, candidate=lite):
     report['code_sha256'] = lite.digest(candidate.__file__)
     if candidate is not lite:
         report['base_sha256'] = lite.digest(lite.__file__)
-    if candidate.__name__.endswith(('lite_v6','lite_v7')):
+    if hasattr(candidate, 'semantic'):
+        report['semantic_sha256'] = lite.digest(candidate.semantic.__file__)
+        report['gguf_bytes'] = candidate.pivot.SIZE
+        report['encoder_bytes_with_tokenizers'] = candidate.semantic.NBYTES
+        report['encoder_files_sha256'] = [item[2] for spec in candidate.semantic.FILES for item in spec[2:]]
+    if hasattr(candidate, 'pivot'):
         report['pivot_sha256'] = lite.digest(candidate.pivot.__file__)
-    if candidate.__name__.endswith(('lite_v5','lite_v6','lite_v7')):
+    if hasattr(candidate, 'pivot') or candidate.__name__.endswith('lite_v5'):
         report['helper_sha256'] = lite.digest(Path(lite.__file__).with_name('lite_v2.py'))
     output = []
     for src, expected, name in zip(sources, (GROUPS[:4], GROUPS[4:]), ('total160','holdout40'), strict=True):
@@ -46,6 +51,7 @@ def audit(sources, root, candidate=lite):
                 or data.get('base_sha256') != report.get('base_sha256')
                 or data.get('helper_sha256') != report.get('helper_sha256')
                 or data.get('pivot_sha256') != report.get('pivot_sha256')
+                or data.get('semantic_sha256') != report.get('semantic_sha256')
                 or data['code_sha256'] != report['code_sha256']):
             raise ValueError('Unexpected run identity')
         entries = {}
@@ -98,7 +104,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, nargs=2, required=True)
     parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--candidate', choices=('v3','v4','v5','v6','v7'), default='v3')
+    parser.add_argument('--candidate', choices=('v3','v4','v5','v6','v7','v8','v9'), default='v3')
     args = parser.parse_args()
     candidate = lite
     if args.candidate == 'v4':
@@ -109,4 +115,8 @@ if __name__ == '__main__':
         from research import lite_v6 as candidate
     elif args.candidate == 'v7':
         from research import lite_v7 as candidate
+    elif args.candidate == 'v8':
+        from research import lite_v8 as candidate
+    elif args.candidate == 'v9':
+        from research import lite_v9 as candidate
     print(json.dumps(audit(args.source, args.root, candidate), indent=2))

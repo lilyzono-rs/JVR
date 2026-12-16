@@ -201,3 +201,64 @@ class StyleTests(unittest.TestCase):
         server = runtime('1| Hurry!', '1| '+e.DEMO[0][1], '1| Mau!')
         self.assertEqual(e.Engine(server,'context').translate('急いで！'), 'Mau!')
         self.assertEqual(server.request.call_count, 3)
+
+
+class BilingualReasoningTests(unittest.TestCase):
+    def test_two_languages_have_separate_budgets(self):
+        from research import lite_v8 as e
+        server = runtime('1| Hurry!', '1| Nhanh lên!')
+        engine = e.Engine(server, 'direct')
+        self.assertEqual(engine.translate('急いで！'), 'Nhanh lên!')
+        self.assertEqual([s['budget'] for s in engine.trace],[512,1024])
+        self.assertIn('Vietnamese',server.request.call_args.args[1]['reasoning_budget_message'])
+
+    def test_subwindows_keep_adjacent_context(self):
+        from research import lite_v8 as e
+        gloss = '\n'.join(f'{i}| Yes.' for i in range(1,7))
+        first = '\n'.join(f'{i}| Vâng.' for i in range(1,6))
+        server = runtime(gloss,first,'1| Đi thôi!')
+        result = e.Engine(server,'context').translate('はい。\n'*5+'行こう！')
+        self.assertEqual(result,'Vâng.\n'*5+'Đi thôi!')
+        self.assertIn('行こう！',server.request.call_args_list[1].args[1]['messages'][-1]['content'])
+        self.assertIn('Vâng.',server.request.call_args.args[1]['messages'][-1]['content'])
+
+    def test_retry_preserves_japanese(self):
+        from research import lite_v8 as e
+        server = runtime('1| Yes.', '1| [role] Bad.', '1| Vâng.')
+        self.assertEqual(e.Engine(server,'direct').translate('はい。'), 'Vâng.')
+        self.assertIn('はい。',server.request.call_args.args[1]['messages'][-1]['content'])
+
+
+class SemanticChoiceTests(unittest.TestCase):
+    def test_encoder_budget_and_integrity(self):
+        from research import lite_v9 as e
+        self.assertEqual(e.SIZE,4478368487)
+        self.assertLess(e.SIZE,4_500_000_000)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root/'models--org--name/snapshots/test/demo'
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'bad')
+            with self.assertRaises(ValueError):
+                e.semantic.paths(('org/name','test',('demo',3,'0'*64)),root)
+
+    def test_choice_is_reference_free(self):
+        from research import lite_v9 as e
+        rows = [lite.split_line('歩く。')]
+        candidates = [['Tàu hỏa.'],['Đi bộ.'],None]
+        def sim(src, text):
+            return float(text=='Đi bộ.')
+        for flag in (False,True):
+            self.assertEqual(e.choose(rows,{},['Walk.'],candidates,sim,flag), ['Đi bộ.'])
+            self.assertEqual(e.choose(rows,{},None,[[lite.FAIL]],sim,flag), [lite.FAIL])
+
+    def test_both_policies_share_generation(self):
+        from research import lite_v9 as e
+        runtime1 = runtime('1| Walk.', '1| Đi bộ.', '1| Đi bộ.', '1| Đi bộ.', '1| Đi bộ.')
+        match = Mock()
+        match.similarities.return_value = lambda a,b:1.
+        engine = e.Engine(runtime1,'direct',match)
+        out = engine.both('歩く。\n\n')
+        self.assertEqual(out,dict(direct=['Đi bộ.',''],context=['Đi bộ.','']))
+        self.assertEqual(runtime1.request.call_count,5)
+        match.similarities.assert_called_once()

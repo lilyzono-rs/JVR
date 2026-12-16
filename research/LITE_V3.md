@@ -72,3 +72,33 @@ An in-context experiment, not a weight update. Both variants start with the V5 b
 python -B research/lite_v7.py --model $e4b --source $standard $setG --out $v7run
 python -B research/audit_lite_v3.py --candidate v7 --source $standard $setG --root $v7run
 ```
+
+[Results on G](lite-v7-scores.json): examples 6.71875 / 6.25, examples plus role tracking 6.3125 / 6.125 on 160 / G. No missing outputs or format retries. Neither profile passed.
+
+## V8 · reasoning on both passes
+
+Same E4B QAT and English gloss as V5. Restore the bilingual rendering prompt without any demonstrations. Allocate a second reasoning budget to the **Vietnamese rendering**: `direct` uses up to 1024 tokens per block of up to 10 bubbles; `context` uses 640 per target window of up to 5, with previous dialogue and up to two subsequent Japanese lines available as context. Invalid results retry without thinking. No changes to the grading criteria. H is an independent 40-bubble set with no exact normalized overlap with the preceding 440 sources. Workflow SHA-256: `f5dde4ced629969c9090b7b02df403b9c866e2eb0f4ffcafab2d574f67fee72b`.
+
+```powershell
+python -B research/lite_v8.py --model $e4b --source $standard $setH --out $v8run
+python -B research/audit_lite_v3.py --candidate v8 --source $standard $setH --root $v8run
+```
+
+[Results on H](lite-v8-scores.json): full block 6.46875 / 7.125, short window 6.34375 / 6.375. The full block met the fresh threshold by one raw point, but fell short of the standard threshold by 17. Neither profile qualified.
+
+## V9 · semantic reranking before evaluation
+
+Fixed policies choose among four E4B translations at inference, with no access to grades or reference translations. Both policies share identical generations and a scene-level English gloss. The direct policy uses similarity to the Japanese source and English gloss with light surface-form checks. The conservative policy also uses agreement between options and a bonus for retaining the bilingual draft. They are graded separately; they do not select from scored trials. Both use the same elapsed time because the shared pass returns both at once. This is not fine-tuning. High embedding similarity can still hide negation, omitted details and wrong agency.
+
+Resources: [multilingual E5 small](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78) and [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/e8f8c211226b894fcb81acc59f3b34ba3efd5f42). E4B GGUF 4,215,695,776 bytes plus ONNX and tokenizer resources 262,672,711 bytes = **4,478,368,487 bytes**. This budget measures model assets only, not installed runtime libraries, RAM or VRAM. The hashes and exact filenames are pinned in [lite_semantics.py](lite_semantics.py). Both resource pairs must be in the normal HF Hub cache. Tested offline with tokenizers 0.22.2, NumPy 2.5.4 and ONNX Runtime 1.31.1. I is a new 40-bubble set, no normalized overlap with the previous 480. Workflow digest: `03829461a81e2c4aafd762fd72451355eca0105297ade8593591d05a96bc4b76`.
+
+```powershell
+python -B research/lite_v9.py --model $e4b --source $standard $setI --out $v9run
+python -B research/audit_lite_v3.py --candidate v9 --source $standard $setI --root $v9run
+```
+
+[Results on I](lite-v9-scores.json): semantic 6.65625 / 5.125, conservative 6.65625 / 5.25. Both shared 392.89 seconds on the standard set and 97.12 seconds on I. They disagreed on 82 out of 200 choices. All 21 blocks returned complete candidates. Neither profile qualified.
+
+## Decision across rounds C–I
+
+No profile passed both gates. V5 bilingual is the closest on both sets in its own round, at 219/320 and 53/80. V8 full-block was the only one to clear its new holdout, but had just 207/320 on the standard set. Never pool these results or combine scores from distinct systems. The standard benchmark has now been used repeatedly for development; the observed maximum is subject to selection effects. Do not treat small differences between rounds as verified improvements or draw conclusions about English translation. No desktop change or new adapter was released. A future weight-training run needs its own validation data and a fresh, frozen acceptance test. The final data preparation run excluded 13 scenes and retained 906 bubbles (106 Japanese and 42 English scenes); no weights were trained in these trials.
