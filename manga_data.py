@@ -197,6 +197,41 @@ def read_scenes(path):
     return scenes
 
 
+def source_key(lines):
+    import unicodedata
+    return tuple(' '.join(unicodedata.normalize('NFKC', line).casefold().split()) for line in lines)
+
+
+def source_pages(scenes):
+    return {source_key(page.ja.values()) for scene in scenes for page in scene.pages}
+
+
+def passes_training_checks(result):
+    return (result['ok'] and result['cue_hits'] == result['cue_total']
+            and result['glossary_hits'] == result['glossary_total'])
+
+
+def check_teacher_scenes(scenes, train, validation):
+    """Reject duplicate sources and failed constraints before building SFT history."""
+    check_corpus(train + scenes, validation)
+    seen = source_pages(train + validation)
+    for scene in scenes:
+        previous = None
+        for index, page in enumerate(scene.pages, 1):
+            key = source_key(page.ja.values())
+            if key in seen:
+                raise ValueError(f'{scene.id}/{index}: duplicate source page')
+            seen.add(key)
+            result = validate_translation(
+                json_object(page.vi), page.ja, glossary=scene.glossary, checks=page.checks,
+                previous_source=previous.ja if previous else None,
+                previous_translation=previous.vi if previous else None,
+            )
+            if not passes_training_checks(result):
+                raise ValueError(f"{scene.id}/{index}: check cue, glossary or output: {result['errors']}")
+            previous = page
+
+
 def check_corpus(train, heldout):
     ids = [scene.id for scene in train + heldout]
     if len(ids) != len(set(ids)):
