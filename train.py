@@ -297,6 +297,10 @@ def _trim_history_to_fit(tokenizer, messages, max_length):
     return trimmed
 
 
+class TurnTooLongError(ValueError):
+    """The current turn does not fit, even after dropping history."""
+
+
 def _encode_turn(tokenizer, messages, max_length, label, auto_truncate=False):
     if len(messages) < 2 or messages[-1]["role"] != "assistant":
         raise ValueError(f"{label}: expected final message to be assistant")
@@ -304,7 +308,7 @@ def _encode_turn(tokenizer, messages, max_length, label, auto_truncate=False):
     source = chat_ids(tokenizer, chosen[:-1])
     full = chat_ids(tokenizer, chosen)
     if len(full) > max_length:
-        raise ValueError(f"{label} has {len(full)} tokens, over {max_length}")
+        raise TurnTooLongError(f"{label} has {len(full)} tokens, over {max_length}")
     if full[:len(source)] != source or len(full) <= len(source):
         raise ValueError(f"Tokenizer did not preserve the assistant boundary for {label}")
     return full, len(source)
@@ -313,15 +317,21 @@ def _encode_turn(tokenizer, messages, max_length, label, auto_truncate=False):
 def sft_examples_from_jsonl(tokenizer, path, max_length, auto_truncate=False):
     """Load pre-rendered ChatML SFT turns exported by `manga-ja-vi export-sft`."""
     samples = []
+    skipped = 0
     with Path(path).open(encoding="utf-8-sig") as handle:
         for line_num, line in enumerate(handle, start=1):
             if not line.strip():
                 continue
             record = json.loads(line)
             label = record.get("id", f"{path}:{line_num}")
-            samples.append(
-                _encode_turn(tokenizer, record["messages"], max_length, label, auto_truncate=auto_truncate)
-            )
+            try:
+                samples.append(_encode_turn(tokenizer, record["messages"], max_length, label, auto_truncate=auto_truncate))
+            except TurnTooLongError:
+                if not auto_truncate:
+                    raise
+                skipped += 1
+    if skipped:
+        print(f"[warn] Skipped {skipped} turns exceeding max_length={max_length}", flush=True)
     if not samples:
         raise ValueError(f"No SFT turns in {path}")
     return samples
@@ -335,6 +345,7 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
     else:
         styles = (style,)
     samples = []
+    skipped = 0
     for scene in scenes:
         for index, page in enumerate(scene.pages):
             prev_vi = [list(p.vi.values()) for p in scene.pages[:index]]
@@ -366,15 +377,20 @@ def training_examples(tokenizer, scenes, max_length, *, style="koharu", auto_tru
                     else page.vi
                 )
                 messages = prompt + [{"role": "assistant", "content": json_object(target_vi)}]
-                samples.append(
-                    _encode_turn(
-                        tokenizer,
-                        messages,
-                        max_length,
+                try:
+                    samples.append(_encode_turn(
+                        tokenizer, messages, max_length,
                         f"{scene.id}/{index + 1} [{current_style}]",
                         auto_truncate=auto_truncate,
-                    )
-                )
+                    ))
+                except TurnTooLongError:
+                    if not auto_truncate:
+                        raise
+                    skipped += 1
+    if skipped:
+        print(f"[warn] Skipped {skipped} turns exceeding max_length={max_length}", flush=True)
+    if not samples:
+        raise ValueError("No training turns fit the requested configuration")
     return samples
 
 
