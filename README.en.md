@@ -6,14 +6,14 @@
 
 ---
 
-## 1. JVR‑7 & JVR‑7 Lite (Ready to Use)
+## 1. JVR 7 · Quality / Fast
 
-Two quantized Gemma 4 GGUFs are hosted in a single Hugging Face repository at [`surinatheworld/JVR`](https://huggingface.co/surinatheworld/JVR), supporting both **Japanese → Vietnamese** (benchmarked across 160 bubbles) and **English → Vietnamese** (offline smoke-tested; not formally benchmarked). No external API or second editor model is used during translation.
+One verified Gemma 4 26B GGUF for both modes. Only modes scoring at least 7/10 on the 160-bubble Japanese → Vietnamese benchmark ship in the desktop and CLI.
 
-| Version | Size | Recommended RAM | 160-Bubble Score *(JA→VI)* | One-Command Download |
+| Version | Size | Recommended RAM | 160-Bubble Score *(JA→VI)* | Download / CLI option |
 | --- | ---: | ---: | ---: | --- |
-| **JVR 7 Lite** (`Gemma 4 E4B QAT`) | **~4.2 GB** (`3.93 GiB`) | ≥ 8 GB | 6.06 / 10 *(6.25 unseen40)* | `python jvr7/download_model.py --lite` |
-| **JVR 7** (`Gemma 4 26B A4B`) | **~15.8 GB** (`15.78 GiB`) | ≥ 24 GB | **8.25 / 10** *(8.75 unseen40)* | `python jvr7/download_model.py` |
+| JVR 7 Quality (default) | 15.78 GiB | ≥ 24 GB | 8.25 / 10 | `python jvr7/download_model.py` |
+| JVR 7 Fast | same GGUF | ≥ 24 GB | 7.41 / 10 | `--variant g4_fast` |
 
 | Japanese → Vietnamese Split *(JVR‑7 26B)* | Blind AI Score |
 | --- | ---: |
@@ -23,7 +23,7 @@ Two quantized Gemma 4 GGUFs are hosted in a single Hugging Face repository at [`
 | **`unseen40` (held-out)** | **8.75** |
 | **Total (160 bubbles)** | **8.25 / 10** |
 
-> **Provenance:** Both GGUFs are unmodified upstream quantizations from Google ([`gemma-4-26B-A4B-it`](https://huggingface.co/google/gemma-4-26B-A4B-it), [`gemma-4-E4B-it`](https://huggingface.co/google/gemma-4-E4B-it)) and Unsloth ([`26B GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), [`E4B QAT GGUF`](https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF)). Scores come from blind AI judge evaluations on Japanese → Vietnamese only, not human translators.
+> Unmodified [Gemma 4 26B](https://huggingface.co/google/gemma-4-26B-A4B-it) quantized by [Unsloth](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF). Blind AI grades, not human evaluation. English → Vietnamese is smoke-tested only.
 
 ### Quick Start (Offline / CLI)
 
@@ -32,7 +32,6 @@ Two quantized Gemma 4 GGUFs are hosted in a single Hugging Face repository at [`
 
    ```powershell
    python jvr7/download_model.py          # JVR 7 (~15.8 GB)
-   python jvr7/download_model.py --lite   # or JVR 7 Lite (~4.2 GB)
    ```
 
 3. Launch [Mo-JVR-7.cmd](jvr7/Mo-JVR-7.cmd) for the local Windows desktop app, or run via CLI (`stdin`):
@@ -47,29 +46,9 @@ See [jvr7/README.md](jvr7/README.md), [reports/jvr-7-benchmark.md](reports/jvr-7
 
 ---
 
-## 2. JVR Mini (`Qwen2.5-3B-Instruct`, ~1.9 GB) — Bilingual Training
+## 2. Release requirements
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lilyzono-rs/JVR/blob/main/notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb)
-
-To train an even lighter bilingual model (**~1.9 GB `Q4_K_M` GGUF**) for both **JA → VI** and **EN → VI**:
-
-1. Open [notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb](notebooks/04_train_jvr_mini_qwen25_3b_bilingual.ipynb) on **Google Colab (T4 / L4 / A100)** or **Kaggle (T4 / P100)** — automatically selects `bf16` on ≥ 22 GiB GPUs or `nf4` QLoRA on 16 GB GPUs.
-2. On Colab, wait for `Drive verified` in cell 1. Training defaults to the 145 original scenes plus [16 additional scenes](data/train_teacher_v1.jsonl) (8 JA, 8 EN; 32 pages, 66 balloons including effects). The new targets were drafted offline by JVR 7 26B and checked and edited by AI, not a human translator. Disable `USE_TEACHER_V1` to compare against the original set. Optional OPUS examples use independent pairs. The notebook compares the base model and lowest-loss SFT adapter on the same 35 validation scenes used for selection, not an independent test set. Invalid pages miss all applicable cue and glossary checks. DPO is comparison-only and off by default. Review samples in cell 6 before entering the SFT code in cell 7 to export GGUF. No automatic Hub uploads.
-
-   With Drive enabled, rerun the same configuration to reuse completed SHA-256-verified stages under `MyDrive/JVR-Mini-Backups/<MODEL_NAME>/`. The `intermediate/` snapshots contain adapters and progress, not optimizer state. Download outputs manually before ending a Kaggle or local-only session.
-3. *(Optional)* Distill additional scenes from local **JVR‑7 (26B)** using [scripts/distill_from_jvr7.py](scripts/distill_from_jvr7.py):
-
-   ```powershell
-   python scripts/distill_from_jvr7.py --input data/raw/scenes.jsonl --output data/distilled/from_jvr7.jsonl --lang ja --local-model jvr7/models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --temperature 0
-   ```
-
-4. [Compare offline Mini decoders](docs/mini-offline.md) with a Q4_K_M base and separate LoRA adapter. Experimental tooling only, not a model release.
-
-5. Local 8 GB GPU training (`train.py`, with PyTorch CUDA + `requirements.txt`):
-
-   ```powershell
-   python train.py --preset qwen2.5-3b --bilingual --style all --eval-style jvr-v3 --lock-pronouns --optimizer paged_adamw_8bit --auto-truncate-history --epochs 2 --output runs/jvr-mini
-   ```
+The desktop, CLI and downloader accept the approved 26B model only. Quality is the default. Fast uses the same weights. Older training experiments are not supported releases.
 
 ---
 

@@ -10,19 +10,14 @@ JVR‑7 dùng một GGUF Gemma 4 cho hai chiều dịch **Nhật → Việt** v�
    ```powershell
    # JVR 7 (~15,8 GB · RAM ≥ 24 GB · chất lượng cao nhất)
    python jvr7/download_model.py
-
-   # Hoặc JVR 7 Lite (~4,2 GB · RAM ≥ 8 GB · nhẹ cho máy phổ thông)
-   python jvr7/download_model.py --lite
    ```
 
-   Hoặc mở [Tai-Model-JVR-7.cmd](Tai-Model-JVR-7.cmd) trên Windows để tải bản JVR 7. Script hỗ trợ tải tiếp nếu rớt mạng (HTTP Range), kiểm tra tự động mã băm [SHA256SUMS.txt](release/SHA256SUMS.txt) / [PROVENANCE.json](release/PROVENANCE.json) và tạo sẵn `release/default.json`. Các tùy chọn hữu ích: `--lite` (tải bản Lite ~4,2 GB), `--dir PATH` (chọn thư mục lưu), `--check` (xem link & mã băm), `--verify-only` (kiểm tra lại tệp đã tải).
+   Hoặc mở [Tai-Model-JVR-7.cmd](Tai-Model-JVR-7.cmd) trên Windows để tải bản JVR 7. Script hỗ trợ tải tiếp nếu rớt mạng (HTTP Range), kiểm tra tự động mã băm [SHA256SUMS.txt](release/SHA256SUMS.txt) / [PROVENANCE.json](release/PROVENANCE.json) và tạo sẵn `release/default.json`. Các tùy chọn hữu ích: `--dir PATH` (chọn thư mục lưu), `--check` (xem link & mã băm), `--verify-only` (kiểm tra lại tệp đã tải).
 3. Nếu đã có GGUF ở thư mục khác, đặt `JVR_MODEL` trỏ tới GGUF đó, hoặc sao chép [default.example.json](release/default.example.json) thành `release/default.json` và sửa trường `model` (đường dẫn tương đối tính từ thư mục `jvr7`). Đã thử trên Windows, RTX 4060 8 GiB + RAM 24 GB với `--cpu-moe`.
 
-## Mini MT tùy chọn (bản nháp)
+## Ngưỡng phát hành
 
-Ứng dụng nhận thêm [Hy-MT3-1.8B-Q8_0.gguf](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/tree/02969629feae5b30a9c084179517a5de188f8862) trong `jvr7/models` hoặc bộ nhớ đệm Hugging Face tiêu chuẩn ở đúng revision. Đây là model Tencent nguyên bản (1,91 GB, SHA-256 `03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8`), **không** phải LoRA của Qwen. Tệp trọng số không được đóng gói trong repo. Tuân theo giấy phép của model gốc.
-
-Chế độ Mini MT xử lý vai người nói và bảng tên, giữ số dòng, thử lại khi lỗi cấu trúc. So sánh 4 cấu hình trên cùng bộ 160 bóng Nhật–Việt: `en` 4,66; `zh` 4,72; `dialogue` 4,88; `context` 4,72. Tên cấu hình chỉ cách viết chỉ dẫn. Mỗi bóng lấy trung vị của 3 phiếu AI ẩn tên (0–2), điểm trung bình nhân 5. Chọn `dialogue` cho Nhật–Việt và `en` cho Anh–Việt (chỉ thử chức năng). Vì được chọn trên chính bộ này, kết quả không phải kiểm thử độc lập. Cấu hình Nhật–Việt tốt nhất: 43 bóng lỗi nặng, 78 cần sửa, 39 dùng được nguyên câu. Dùng JVR 7 khi ưu tiên chất lượng.
+Chỉ một GGUF 26B, hai chế độ trên cùng bộ 160 bóng Nhật–Việt: **Quality 8,25/10** (mặc định) và **Fast 7,41/10**. App và CLI xác minh kích thước và SHA-256 trước khi dịch, không tự nạp model khác. Cấu hình không đạt 7/10 không được chọn hay dùng làm dự phòng. Điểm chấm mù bằng AI không phải cam kết chất lượng từng câu; chưa có điểm cho Anh–Việt.
 
 ## Dùng ứng dụng
 

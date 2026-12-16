@@ -3,6 +3,8 @@ import argparse, hashlib, json, os, shutil, sys, time
 import urllib.error, urllib.request
 from pathlib import Path
 
+from quality import approved_profiles
+
 ROOT = Path(__file__).resolve().parent
 PROVENANCE_PATH = ROOT / 'release' / 'PROVENANCE.json'
 CONFIG_PATH = ROOT / 'release' / 'default.json'
@@ -11,20 +13,11 @@ CHUNK_SIZE = 4 * 1024 * 1024
 RESERVE_FREE_BYTES = 256 * 1024 * 1024
 
 
-def load_spec(provenance_path: Path = PROVENANCE_PATH, *, lite: bool = False) -> dict:
+def load_spec(provenance_path: Path = PROVENANCE_PATH) -> dict:
     """Load pinned GGUF repository, revision, filename, byte size, and SHA-256."""
     data = json.loads(Path(provenance_path).read_text(encoding='utf-8'))
-    variants = data.get('variants') or {}
-    if lite:
-        q = variants.get('jvr_7_lite')
-        if not isinstance(q, dict):
-            raise KeyError("PROVENANCE.json không có cấu hình variants['jvr_7_lite']")
-        default_variant = 'g4_fast'
-        default_label = 'JVR‑7 Lite · Một GGUF ngoại tuyến'
-    else:
-        q = variants.get('jvr_7') or data['quantization']
-        default_variant = data.get('variant', 'g4_think768')
-        default_label = DEFAULT_LABEL
+    q = data['variants']['jvr_7']
+    default = next(iter(approved_profiles(q).values()))
     repo = q['repo']
     revision = q['revision']
     filename = q['filename']
@@ -34,8 +27,8 @@ def load_spec(provenance_path: Path = PROVENANCE_PATH, *, lite: bool = False) ->
         'filename': filename,
         'sha256': q['sha256'].lower(),
         'bytes': int(q['bytes']),
-        'variant': q.get('variant', default_variant),
-        'label': q.get('label', default_label),
+        'variant': default['variant'],
+        'label': default['label'],
         'url': f'https://huggingface.co/{repo}/resolve/{revision}/{filename}',
     }
 
@@ -224,12 +217,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='Tải tự động tệp GGUF JVR-7 từ Hugging Face với hỗ trợ tải tiếp và kiểm tra SHA-256.'
     )
-    parser.add_argument('--lite', action='store_true', help='Tải bản JVR 7 Lite (~4.2 GB, E4B QAT) thay vì JVR 7 (~15.8 GB, 26B).')
     parser.add_argument('--dir', type=Path, default=ROOT / 'models', help='Thư mục lưu GGUF (mặc định: jvr7/models).')
     parser.add_argument('--out', type=Path, default=None, help='Đường dẫn tệp GGUF đầu ra (ghi đè --dir).')
     parser.add_argument('--check', action='store_true', help='Chỉ in thông tin nguồn, SHA-256 và đường dẫn đích (không tải).')
     parser.add_argument('--verify-only', action='store_true', help='Chỉ kiểm tra kích thước và SHA-256 của tệp đã tải.')
-    parser.add_argument('--skip-verify', action='store_true', help='Bỏ qua kiểm tra SHA-256 (vẫn kiểm tra kích thước byte).')
     parser.add_argument('--no-config', action='store_true', help='Không tự ghi jvr7/release/default.json.')
     parser.add_argument('--token', default=None, help='Hugging Face token tùy chọn (hoặc dùng biến môi trường HF_TOKEN).')
     return parser.parse_args(argv)
@@ -237,7 +228,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    spec = load_spec(lite=args.lite)
+    spec = load_spec()
     dest = Path(args.out).expanduser() if args.out else Path(args.dir).expanduser() / spec['filename']
 
     if args.check:
@@ -283,7 +274,7 @@ def main(argv=None) -> int:
         expected_bytes=spec['bytes'],
         expected_sha256=spec['sha256'],
         token=token,
-        verify=not args.skip_verify,
+        verify=True,
     )
     if not args.no_config:
         cfg = write_default_config(saved, variant=spec['variant'], label=spec['label'])

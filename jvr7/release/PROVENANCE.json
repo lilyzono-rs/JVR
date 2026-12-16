@@ -22,28 +22,11 @@
       "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
       "bytes": 16947541728,
       "variant": "g4_think768",
-      "label": "JVR‑7 · Một GGUF ngoại tuyến",
+      "label": "JVR 7 · Quality · 26B",
       "benchmark_ai_blind": {
         "total160_think768": 8.25,
         "unseen40_think768": 8.75,
         "total160_fast": 7.40625
-      }
-    },
-    "jvr_7_lite": {
-      "source_model": "google/gemma-4-E4B-it",
-      "repo": "surinatheworld/JVR",
-      "revision": "92f7a49bcf7a7faa40a236ff6437900aad655590",
-      "upstream_repo": "unsloth/gemma-4-E4B-it-qat-GGUF",
-      "upstream_revision": "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
-      "filename": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
-      "sha256": "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
-      "bytes": 4215695776,
-      "variant": "g4_fast",
-      "label": "JVR‑7 Lite · Một GGUF ngoại tuyến",
-      "benchmark_ai_blind": {
-        "total160_fast": 6.0625,
-        "total160_think768": 6.0625,
-        "unseen40_think768": 6.25
       }
     }
   },

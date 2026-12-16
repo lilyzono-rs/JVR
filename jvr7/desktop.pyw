@@ -1,43 +1,29 @@
 """Small desktop for the same evaluated offline runner; no network or editor integrations."""
-import os,queue,threading,tkinter as tk
+import queue,threading,tkinter as tk
 from tkinter import messagebox,filedialog,ttk
 from pathlib import Path
-from runner import Engine,ROOT,read
+from runner import Engine,ROOT
 from local_llm import find_model
-from mini_mt import MiniMT, model_path
+from quality import profiles, check_size
 
 LANGUAGES=('Nhật → Việt','Anh → Việt')
 
 
 def load_config():
-    local=ROOT/'release/default.json'
-    if os.getenv('JVR_MODEL') or not local.is_file():
-        try:
-            model = find_model()
-        except FileNotFoundError:
-            return dict(model=str(model_path()),variant='mini_mt',label='Mini MT · 1,91 GB · Dịch nháp')
-        return dict(model=str(model),variant='g4_think768',label='JVR 7 · Gemma 4 · Ngoại tuyến')
-    return read(local)
+    # Old configs may specify a retired variant. Only the model path is reusable.
+    return dict(model=str(check_size(find_model())))
 
 class App:
     def __init__(self,root,config):
         self.root=root;self.config=config;self.active=None;self.work=None;self.closing=False;self.results=queue.Queue()
         root.title('JVR • Dịch manga ngoại tuyến');root.geometry('1080x680');root.minsize(820,480)
-        self.options = [config]
-        if config['variant'] == 'g4_think768':
-            self.options.append(dict(config, variant='g4_fast',label='JVR 7 · Dịch nhanh · Gemma 4'))
-        try:
-            mini = model_path()
-        except FileNotFoundError:
-            mini = None
-        if mini and Path(config['model']).name != mini.name:
-            self.options.append(dict(model=str(mini),variant='mini_mt',label='Mini MT · Hy-MT3 1.8B · 1,91 GB · Dịch nháp'))
+        self.options = [dict(profile, model=config['model']) for profile in profiles().values()]
         shell=ttk.Frame(root,padding=16);shell.pack(fill='both',expand=True)
         heading=ttk.Frame(shell);heading.pack(fill='x')
         ttk.Label(heading,text='JVR  |  Dịch manga ngoại tuyến',font=('Segoe UI Semibold',19)).pack(side='left')
         self.profile=ttk.Combobox(heading,values=[x['label'] for x in self.options],state='readonly',width=44)
         self.profile.current(0);self.profile.pack(side='right')
-        self.profile.bind('<<ComboboxSelected>>',lambda _:self.status.set(self.options[self.profile.current()]['label']))
+        self.profile.bind('<<ComboboxSelected>>',self.show_score)
         ttk.Label(shell,text='Một bóng mỗi dòng · Cách cảnh bằng dòng trống · Có thể dùng [em/anh] trước câu thoại').pack(anchor='w',pady=(0,12))
         panes=ttk.PanedWindow(shell,orient='horizontal');panes.pack(fill='both',expand=True)
         editors=[]
@@ -56,8 +42,16 @@ class App:
         ttk.Button(bar,text='Mở văn bản…',command=self.load).pack(side='left',padx=8)
         ttk.Button(bar,text='Sao chép',command=self.copy).pack(side='left')
         ttk.Button(bar,text='Lưu bản dịch…',command=self.save).pack(side='left',padx=8)
-        self.status=tk.StringVar(value=config['label']);ttk.Label(shell,textvariable=self.status).pack(anchor='w',pady=(8,0))
+        self.status=tk.StringVar();ttk.Label(shell,textvariable=self.status).pack(anchor='w',pady=(8,0))
+        self.language.bind('<<ComboboxSelected>>', self.show_score)
+        self.show_score()
         root.protocol('WM_DELETE_WINDOW',self.close);root.after(90,self.tick)
+    def show_score(self, event=None):
+        profile = self.options[self.profile.current()]
+        if self.language.current() == 0:
+            self.status.set(f"Nhật → Việt · {profile['score']:.2f}/10 · AI chấm mù 160 bóng thoại")
+        else:
+            self.status.set('Anh → Việt · Đã chạy thử, chưa chấm điểm')
     def load(self):
         p=filedialog.askopenfilename(filetypes=[('Văn bản UTF-8','*.txt'),('Tất cả','*.*')]);
         if not p:return
@@ -84,14 +78,9 @@ class App:
     def job(self,src,names,config,lang):
         try:
             path=ROOT/config['model']
-            if config['variant']=='mini_mt':
-                engine=MiniMT(path,lang=lang)
-            else:
-                mode = config['variant']
-                if lang == 'en':
-                    mode = 'g4_en2vi_fast' if mode == 'g4_fast' else 'g4_en2vi'
-                engine=Engine(path,mode)
-            with engine as e:
+            mode = config['english'] if lang == 'en' else config['variant']
+            self.results.put(('progress','Đang xác minh trọng số và nạp JVR 7…'))
+            with Engine(path,mode) as e:
                 self.active=e
                 if self.closing:return
                 text=e.translate(src,names,lambda msg:self.results.put(('progress',msg)))

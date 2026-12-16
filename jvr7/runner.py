@@ -3,7 +3,8 @@ import argparse, hashlib, json, re, sys, time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 from local_llm import Local, find_model
-from protocol import FORMATS, split_line, prompt, spans
+from protocol import split_line, prompt, spans
+from quality import allowed_modes, verify_model
 
 FAIL='[Không dịch được]'
 JAPANESE=re.compile(r'[ぁ-ゖァ-ヿ一-鿿]')
@@ -42,7 +43,7 @@ def digest(p):
 
 class Engine:
     def __init__(self,model,variant):
-        self.llm=Local(Path(model).resolve());self.variant=variant
+        self.llm=Local(verify_model(model,variant));self.variant=variant
         if not self.llm.model.is_file():raise FileNotFoundError(model)
         self.trace=[]
     def close(self):self.llm.close()
@@ -75,6 +76,8 @@ class Engine:
                    seconds=elapsed,completion_tokens=response['usage']['completion_tokens'],reasoning_chars=len(msg.get('reasoning_content') or ''))
         self.trace.append(trace)
         if lines is not None:return lines
+        fast_mode='g4_en2vi_fast' if self.variant=='g4_en2vi' else 'g4_fast'
+        if fast_mode not in allowed_modes():return [FAIL]*n
         trace['fallback']='fast'
         i=len(self.trace)
         variant=self.variant
@@ -129,7 +132,7 @@ def evaluate(model,variant,manifest,out):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--model',type=Path);p.add_argument('--lang',choices=('ja','en'))
-    p.add_argument('--variant',choices=FORMATS);p.add_argument('--glossary',default='');p.add_argument('--inputs',type=Path);p.add_argument('--out',type=Path);a=p.parse_args()
+    p.add_argument('--variant',choices=allowed_modes());p.add_argument('--glossary',default='');p.add_argument('--inputs',type=Path);p.add_argument('--out',type=Path);a=p.parse_args()
     if a.variant is None:a.variant={'ja':'g4_think768','en':'g4_en2vi',None:'roles'}[a.lang]
     if a.model is None:
         try:a.model=find_model()
