@@ -63,7 +63,9 @@ Chi tiết xem [jvr7/README.md](jvr7/README.md), [báo cáo benchmark](reports/j
    python scripts/distill_from_jvr7.py --input data/raw/scenes.jsonl --output data/distilled/from_jvr7.jsonl --lang ja --local-model jvr7/models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --temperature 0
    ```
 
-4. Trên máy Windows có GPU VRAM 8 GB (đã cài PyTorch CUDA + `requirements.txt`):
+4. [Chạy Mini offline và so sánh cách sinh](docs/mini-offline.md) trên cùng model Q4_K_M và adapter LoRA. Đây là quy trình thử nghiệm, không phải bản model phát hành.
+
+5. Trên máy Windows có GPU VRAM 8 GB (đã cài PyTorch CUDA + `requirements.txt`):
 
    ```powershell
    python train.py --preset qwen2.5-3b --bilingual --style all --eval-style jvr-v3 --lock-pronouns --optimizer paged_adamw_8bit --auto-truncate-history --epochs 2 --output runs/jvr-mini

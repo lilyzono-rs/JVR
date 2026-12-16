@@ -63,7 +63,9 @@ To train an even lighter bilingual model (**~1.9 GB `Q4_K_M` GGUF**) for both **
    python scripts/distill_from_jvr7.py --input data/raw/scenes.jsonl --output data/distilled/from_jvr7.jsonl --lang ja --local-model jvr7/models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf --temperature 0
    ```
 
-4. Local 8 GB GPU training (`train.py`, with PyTorch CUDA + `requirements.txt`):
+4. [Compare offline Mini decoders](docs/mini-offline.md) with a Q4_K_M base and separate LoRA adapter. Experimental tooling only, not a model release.
+
+5. Local 8 GB GPU training (`train.py`, with PyTorch CUDA + `requirements.txt`):
 
    ```powershell
    python train.py --preset qwen2.5-3b --bilingual --style all --eval-style jvr-v3 --lock-pronouns --optimizer paged_adamw_8bit --auto-truncate-history --epochs 2 --output runs/jvr-mini
